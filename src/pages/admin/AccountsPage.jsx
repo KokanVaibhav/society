@@ -1,0 +1,694 @@
+// src/pages/admin/AccountsPage.jsx
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Swal from 'sweetalert2';
+import {
+  BookOpenCheck,
+  Plus,
+  Search,
+  Pencil,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  CheckCircle2,
+  Layers,
+} from 'lucide-react';
+import { supabase } from '../../config/supabaseClient';
+import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
+import { ROLES } from '../../config/modulePermissions';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_INCOME_CATEGORIES,
+  PAGE_SIZE,
+  SOCIETY_ROOMS_88,
+  buildEmptyEntryForm,
+  getSystemYear,
+  getTodayIso,
+  isCashMode,
+  isOnlineMode,
+} from '../../utils/accountsHelpers';
+import AccountEntryModal from '../../components/accounts/AccountEntryModal';
+import BulkFeeModal from '../../components/accounts/BulkFeeModal';
+import RequestedApprovalActions from '../../components/accounts/RequestedApprovalActions';
+import { formatINR, toMarathiDigits } from '../../utils/formatters';
+import { showError, showSuccess } from '../../utils/alert';
+
+export default function AccountsPage() {
+  const { user, profile, activeRole } = useAuth();
+  const { isMarathi } = useLanguage();
+
+  const isSuperadmin = activeRole === ROLES.SUPERADMIN;
+  const actorName = profile?.full_name || user?.email || activeRole || 'Admin';
+
+  const [entries, setEntries] = useState([]);
+  const [societyFlats, setSocietyFlats] = useState(SOCIETY_ROOMS_88);
+  const [loading, setLoading] = useState(false);
+
+  // Filters & Pagination
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [modeBucket, setModeBucket] = useState('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
+
+  // Modals & Custom Categories
+  const [entryModalOpen, setEntryModalOpen] = useState(false);
+  const [entryFormInitial, setEntryFormInitial] = useState(buildEmptyEntryForm);
+  const [customCategories, setCustomCategories] = useState({ Income: [], Expense: [] });
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+
+  const loadEntries = useCallback(async () => {
+    setLoading(true);
+    const [{ data, error }, { data: flatRows }] = await Promise.all([
+      supabase
+        .from('society_accounts')
+        .select('*')
+        .neq('status', 'Deleted')
+        .order('date', { ascending: false }),
+      supabase.from('user_flats').select('flat_no'),
+    ]);
+
+    setLoading(false);
+    if (error) {
+      showError(isMarathi ? 'हिशोब लोड झाला नाही' : 'Failed to load accounts', error.message);
+      return;
+    }
+    setEntries(Array.isArray(data) ? data : []);
+
+    if (Array.isArray(flatRows) && flatRows.length > 0) {
+      const dbFlats = flatRows.map((r) => String(r.flat_no || '').trim()).filter(Boolean);
+      setSocietyFlats(Array.from(new Set([...SOCIETY_ROOMS_88, ...dbFlats])));
+    }
+  }, [isMarathi]);
+
+  useEffect(() => {
+    loadEntries();
+  }, [loadEntries]);
+
+  const categoriesByType = useMemo(() => {
+    const incSet = new Set([...DEFAULT_INCOME_CATEGORIES, ...customCategories.Income]);
+    const expSet = new Set([...DEFAULT_EXPENSE_CATEGORIES, ...customCategories.Expense]);
+
+    entries.forEach((row) => {
+      const cat = String(row.category || '').trim();
+      if (!cat) return;
+      if (row.type === 'Income') incSet.add(cat);
+      if (row.type === 'Expense') expSet.add(cat);
+    });
+
+    return {
+      Income: Array.from(incSet),
+      Expense: Array.from(expSet),
+    };
+  }, [entries, customCategories]);
+
+  const allFilterCategories = useMemo(
+    () => Array.from(new Set([...categoriesByType.Income, ...categoriesByType.Expense])),
+    [categoriesByType]
+  );
+
+  const availableYears = useMemo(() => {
+    const years = new Set();
+    entries.forEach((e) => {
+      if (e.year) years.add(String(e.year));
+    });
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+  }, [entries]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return entries.filter((item) => {
+      if (typeFilter !== 'ALL' && item.type !== typeFilter) return false;
+      if (categoryFilter !== 'ALL' && String(item.category || '') !== categoryFilter) return false;
+      if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+      if (yearFilter !== 'ALL' && String(item.year) !== String(yearFilter)) return false;
+
+      if (modeBucket === 'CASH' && !isCashMode(item.mode)) return false;
+      if (modeBucket === 'ONLINE' && !isOnlineMode(item.mode)) return false;
+
+      if (!q) return true;
+
+      return (
+        String(item.invoice_no || '').toLowerCase().includes(q) ||
+        String(item.category || '').toLowerCase().includes(q) ||
+        String(item.flat_no || '').toLowerCase().includes(q) ||
+        String(item.mode || '').toLowerCase().includes(q) ||
+        String(item.status || '').toLowerCase().includes(q) ||
+        String(item.description || '').toLowerCase().includes(q) ||
+        String(item.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [entries, search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter]);
+
+  const summary = useMemo(() => {
+    let incomeTotal = 0;
+    let incomeCash = 0;
+    let incomeOnline = 0;
+    let expenseTotal = 0;
+    let expenseCash = 0;
+    let expenseOnline = 0;
+    let pendingTotal = 0;
+    let pendingCash = 0;
+    let pendingOnline = 0;
+
+    filteredEntries.forEach((row) => {
+      const amt = Number(row.amount) || 0;
+      const cash = isCashMode(row.mode);
+      const online = isOnlineMode(row.mode);
+
+      if (row.type === 'Income') {
+        incomeTotal += amt;
+        if (cash) incomeCash += amt;
+        else if (online) incomeOnline += amt;
+      }
+      if (row.type === 'Expense') {
+        expenseTotal += amt;
+        if (cash) expenseCash += amt;
+        else if (online) expenseOnline += amt;
+      }
+      if (row.status === 'Pending' || row.status === 'Requested') {
+        pendingTotal += amt;
+        if (cash) pendingCash += amt;
+        else if (online) pendingOnline += amt;
+      }
+    });
+
+    return {
+      incomeTotal,
+      incomeCash,
+      incomeOnline,
+      expenseTotal,
+      expenseCash,
+      expenseOnline,
+      pendingTotal,
+      pendingCash,
+      pendingOnline,
+    };
+  }, [filteredEntries]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+
+  const paginatedEntries = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredEntries.slice(start, start + PAGE_SIZE);
+  }, [filteredEntries, safePage]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter]);
+
+  const handleOpenCreate = () => {
+    const base = buildEmptyEntryForm();
+    setEntryFormInitial({
+      ...base,
+      category: categoriesByType.Income[0] || 'Annual Fee',
+    });
+    setEntryModalOpen(true);
+  };
+
+  const handleOpenEdit = (row) => {
+    const sysYr = getSystemYear();
+    setEntryFormInitial({
+      id: row.id,
+      invoice_no: row.invoice_no || '',
+      year: String(row.year || sysYr),
+      payment_year: isSuperadmin ? String(row.payment_year || sysYr) : sysYr,
+      type: row.type || 'Income',
+      category: row.category || 'Annual Fee',
+      flat_no: row.flat_no || '',
+      amount: row.amount != null ? String(row.amount) : '',
+      date: row.date ? String(row.date).slice(0, 10) : getTodayIso(),
+      status: row.status || 'Paid',
+      mode: row.mode || 'UPI',
+      description: row.description || '',
+      note: row.note || '',
+    });
+    setEntryModalOpen(true);
+  };
+
+  const handleAddCustomCategory = (type, newCat) => {
+    setCustomCategories((prev) => ({
+      ...prev,
+      [type]: prev[type].includes(newCat) ? prev[type] : [...prev[type], newCat],
+    }));
+  };
+
+  const handleMarkPaid = async (row) => {
+    const res = await Swal.fire({
+      title: isMarathi ? 'जमा (Paid) करायचे का?' : 'Mark as Paid?',
+      text: isMarathi
+        ? `${row.category} (${formatINR(row.amount, { marathiDigits: true })}) ही नोंद Paid म्हणून अपडेट केली जाईल.`
+        : `Mark ${row.category} (${formatINR(row.amount)}) as Paid?`,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#059669',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: isMarathi ? 'हो, Paid करा' : 'Yes, Mark Paid',
+      cancelButtonText: isMarathi ? 'रद्द करा' : 'Cancel',
+    });
+
+    if (!res.isConfirmed) return;
+
+    const { error } = await supabase
+      .from('society_accounts')
+      .update({
+        status: 'Paid',
+        mode: row.mode === 'Pending' ? 'UPI' : row.mode,
+        payment_year: isSuperadmin
+          ? Number(row.payment_year) || Number(getSystemYear())
+          : Number(getSystemYear()),
+        updated_date: new Date().toISOString(),
+        updated_by: actorName,
+      })
+      .eq('id', row.id);
+
+    if (error) {
+      showError(isMarathi ? 'अपडेट झाले नाही' : 'Update failed', error.message);
+      return;
+    }
+
+    showSuccess(isMarathi ? 'नोंद Paid झाली' : 'Marked as Paid');
+    loadEntries();
+  };
+
+  const handleSoftDelete = async (row) => {
+    const res = await Swal.fire({
+      title: isMarathi ? 'नोंद डिलीट करायची का?' : 'Soft Delete Entry?',
+      text: isMarathi
+        ? `${row.category} ची ही नोंद सॉफ्ट डिलीट होईल.`
+        : `This entry under ${row.category} will be soft-deleted.`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#e11d48',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: isMarathi ? 'हो, डिलीट करा' : 'Yes, Delete',
+      cancelButtonText: isMarathi ? 'रद्द करा' : 'Cancel',
+    });
+
+    if (!res.isConfirmed) return;
+
+    const { error } = await supabase
+      .from('society_accounts')
+      .update({
+        status: 'Deleted',
+        updated_date: new Date().toISOString(),
+        updated_by: actorName,
+      })
+      .eq('id', row.id);
+
+    if (error) {
+      showError(isMarathi ? 'डिलीट झाले नाही' : 'Delete failed', error.message);
+      return;
+    }
+
+    showSuccess(isMarathi ? 'सॉफ्ट डिलीट पूर्ण' : 'Soft Deleted');
+    loadEntries();
+  };
+
+  const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
+  const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
+
+  return (
+    <div className="space-y-2.5">
+      {/* Header + Actions */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 px-3.5 py-2 flex items-center justify-between gap-2 shadow-2xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <BookOpenCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+          <h1 className="text-base font-extrabold text-slate-900 truncate">Accounts</h1>
+          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-extrabold tabular-nums shrink-0">
+            {fmtNum(filteredEntries.length)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setBulkModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{isMarathi ? 'Bulk 88' : 'Bulk 88'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{isMarathi ? 'नवीन' : 'Add'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3 Compact Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setTypeFilter((prev) => (prev === 'Income' ? 'ALL' : 'Income'));
+            setStatusFilter('ALL');
+          }}
+          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+            typeFilter === 'Income'
+              ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300'
+              : 'bg-white border-slate-200 hover:border-emerald-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-emerald-700">Income</span>
+            <span className="text-sm font-black text-slate-900 tabular-nums">
+              {fmtAmt(summary.incomeTotal)}
+            </span>
+          </div>
+          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            Cash: {fmtAmt(summary.incomeCash)} | Online: {fmtAmt(summary.incomeOnline)}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setTypeFilter((prev) => (prev === 'Expense' ? 'ALL' : 'Expense'));
+            setStatusFilter('ALL');
+          }}
+          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+            typeFilter === 'Expense'
+              ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-300'
+              : 'bg-white border-slate-200 hover:border-rose-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-rose-700">Expenses</span>
+            <span className="text-sm font-black text-slate-900 tabular-nums">
+              {fmtAmt(summary.expenseTotal)}
+            </span>
+          </div>
+          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            Cash: {fmtAmt(summary.expenseCash)} | Online: {fmtAmt(summary.expenseOnline)}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setStatusFilter((prev) =>
+              prev === 'Requested' ? 'Pending' : prev === 'Pending' ? 'ALL' : 'Requested'
+            )
+          }
+          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+            statusFilter === 'Pending' || statusFilter === 'Requested'
+              ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300'
+              : 'bg-white border-slate-200 hover:border-amber-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-amber-800">Pending</span>
+            <span className="text-sm font-black text-slate-900 tabular-nums">
+              {fmtAmt(summary.pendingTotal)}
+            </span>
+          </div>
+          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            Cash: {fmtAmt(summary.pendingCash)} | Online: {fmtAmt(summary.pendingOnline)}
+          </div>
+        </button>
+      </div>
+
+      {/* Filter Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+        <div className="relative col-span-2 sm:col-span-3 lg:col-span-2">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
+              isMarathi
+                ? 'कॅटेगरी, रूम, पावती, मोड किंवा तपशील शोधा...'
+                : 'Search category, room, invoice, mode, details...'
+            }
+            className="w-full pl-8 pr-2.5 py-1 rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
+
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'सर्व कॅटेगरी' : 'All Categories'}</option>
+          {allFilterCategories.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={modeBucket}
+          onChange={(e) => setModeBucket(e.target.value)}
+          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'Cash / Online' : 'Cash & Online'}</option>
+          <option value="CASH">Cash</option>
+          <option value="ONLINE">Online</option>
+        </select>
+
+        <select
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'जमा / खर्च' : 'In / Out'}</option>
+          <option value="Income">Income</option>
+          <option value="Expense">Expense</option>
+        </select>
+
+        <div className="flex gap-1.5">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="flex-1 px-1.5 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+          >
+            <option value="ALL">{isMarathi ? 'स्टेटस' : 'Status'}</option>
+            <option value="Requested">Requested</option>
+            <option value="Pending">Pending</option>
+            <option value="Paid">Paid</option>
+          </select>
+
+          <select
+            value={yearFilter}
+            onChange={(e) => setYearFilter(e.target.value)}
+            className="flex-1 px-1.5 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+          >
+            <option value="ALL">{isMarathi ? 'वर्ष' : 'Year'}</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                {fmtNum(yr)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Entries List: Slim single-row on Desktop (md:), clean card on Mobile */}
+      <div className="space-y-2 md:space-y-1.5">
+        {loading ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
+            {isMarathi ? 'लोड होत आहे...' : 'Loading...'}
+          </div>
+        ) : paginatedEntries.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
+            {isMarathi ? 'कोणत्याही नोंदी आढळल्या नाहीत.' : 'No entries found.'}
+          </div>
+        ) : (
+          paginatedEntries.map((row) => {
+            const isIncome = row.type === 'Income';
+            const isPending = row.status === 'Pending';
+            const isRequested = row.status === 'Requested';
+            const cash = isCashMode(row.mode);
+
+            return (
+              <div
+                key={row.id}
+                className="bg-white rounded-2xl md:rounded-xl border border-slate-200/90 px-3.5 py-2.5 md:px-3 md:py-2 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-3 text-xs shadow-2xs"
+              >
+                {/* Left side: Badge + Category + Room + Date + Description/Note */}
+                <div className="min-w-0 flex-1 space-y-1 md:space-y-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                        isIncome ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                      }`}
+                    >
+                      {row.type}
+                    </span>
+                    <span className="font-extrabold text-slate-900">{row.category}</span>
+                    {row.flat_no && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                        {isMarathi ? 'रूम' : 'Rm'} {fmtNum(row.flat_no)}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-slate-400 font-semibold">
+                      {row.date || '-'}
+                      {row.invoice_no ? ` • ${row.invoice_no}` : ''}
+                    </span>
+                  </div>
+
+                  {/* Description & Note together in one slim line on Desktop */}
+                  {(row.description || row.note) && (
+                    <div className="text-[11px] text-slate-600 flex flex-col md:flex-row md:items-center gap-0.5 md:gap-3">
+                      {row.description && (
+                        <span className="text-slate-700 md:truncate">{row.description}</span>
+                      )}
+                      {row.note && (
+                        <span className="text-slate-500 md:truncate">
+                          <strong className="font-bold text-slate-600">
+                            {isMarathi ? 'टीप:' : 'Note:'}
+                          </strong>{' '}
+                          {row.note}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right side: Amount + Mode/Status + Buttons */}
+                <div className="flex items-center justify-between md:justify-end gap-2.5 shrink-0 border-t md:border-t-0 pt-2 md:pt-0 border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`text-sm font-black tabular-nums whitespace-nowrap ${
+                        isIncome ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {isIncome ? '+' : '-'} {fmtAmt(row.amount)}
+                    </span>
+
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        cash ? 'bg-amber-50 text-amber-800' : 'bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
+                      {row.mode || '-'}
+                    </span>
+
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isRequested
+                          ? 'bg-amber-100 text-amber-900'
+                          : isPending
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {row.status || 'Paid'}
+                    </span>
+                  </div>
+
+                  {isRequested && (
+                    <RequestedApprovalActions
+                      row={row}
+                      isMarathi={isMarathi}
+                      isSuperadmin={isSuperadmin}
+                      getSystemYear={getSystemYear}
+                      actorName={actorName}
+                      onSuccess={loadEntries}
+                    />
+                  )}
+
+                  <div className="flex items-center gap-1">
+                    {isPending && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkPaid(row)}
+                        className="p-1.5 md:p-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                        title={isMarathi ? 'Paid करा' : 'Mark Paid'}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(row)}
+                      className="p-1.5 md:p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 cursor-pointer"
+                      title={isMarathi ? 'एडिट' : 'Edit'}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSoftDelete(row)}
+                      className="p-1.5 md:p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                      title={isMarathi ? 'डिलीट' : 'Soft Delete'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Pagination Bar */}
+      {filteredEntries.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+          <span className="text-slate-600 font-semibold">
+            {isMarathi
+              ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)}`
+              : `Page ${safePage} of ${totalPages}`}
+          </span>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <AccountEntryModal
+        open={entryModalOpen}
+        onClose={() => setEntryModalOpen(false)}
+        initialForm={entryFormInitial}
+        categoriesByType={categoriesByType}
+        onAddCustomCategory={handleAddCustomCategory}
+        societyFlats={societyFlats}
+        isMarathi={isMarathi}
+        isSuperadmin={isSuperadmin}
+        actorName={actorName}
+        onSaved={loadEntries}
+      />
+
+      <BulkFeeModal
+        open={bulkModalOpen}
+        onClose={() => setBulkModalOpen(false)}
+        entries={entries}
+        societyFlats={societyFlats}
+        isMarathi={isMarathi}
+        actorName={actorName}
+        onCreated={loadEntries}
+      />
+    </div>
+  );
+}

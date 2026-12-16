@@ -1,122 +1,216 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+// src/App.jsx
+import React from 'react';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import LoginPage from './pages/LoginPage';
+import AppLayout from './layouts/AppLayout';
+import ProtectedRoute from './layouts/ProtectedRoute';
+import DashboardHome from './pages/public/DashboardHome';
+import MyDuesPage from './pages/public/MyDuesPage';
+import ProfilePage from './pages/public/ProfilePage';
+import TenantHistoryPage from './pages/public/TenantHistoryPage';
+import AccountsPage from './pages/admin/AccountsPage';
+import MembersManagementPage from './pages/admin/MembersManagementPage';
+import RolePermissionsPage from './pages/admin/RolePermissionsPage';
+import CashbookPage from './pages/admin/CashbookPage';
+import RentAndNocPage from './pages/admin/RentAndNocPage';
+import InvestmentsPage from './pages/admin/InvestmentsPage';
+import NoticesPage from './pages/admin/NoticesPage';
+import PwaInstallBanner from './components/common/PwaInstallBanner';
 
-function App() {
-  const [count, setCount] = useState(0)
-
+function ComingSoon({ titleKey }) {
+  const { isMarathi, t } = useLanguage();
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+    <div className="rounded-3xl bg-white border border-slate-200 p-6 text-center max-w-lg mx-auto mt-6 shadow-2xs">
+      <div className="text-base font-extrabold text-slate-800">{t(titleKey)}</div>
+      <p className="text-xs text-slate-500 mt-1">
+        {isMarathi
+          ? 'हा विभाग आपण पुढच्या टप्प्यात एक-एक करून डिझाइन करणार आहोत.'
+          : 'This module will be designed step-by-step in the upcoming phase.'}
+      </p>
+    </div>
+  );
 }
 
-export default App
+function AppRoutes() {
+  const { session, loading, refreshUser } = useAuth();
+  const { isMarathi } = useLanguage();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center text-sm font-semibold">
+        {isMarathi ? 'घराचे दार लोड होत आहे...' : 'Loading your home...'}
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <LoginPage onLoginSuccess={(data) => refreshUser(data?.session)} />;
+  }
+
+  return (
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route
+          index
+          element={
+            <ProtectedRoute module="dashboard">
+              <DashboardHome />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="my-dues"
+          element={
+            <ProtectedRoute module="my_dues">
+              <MyDuesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="notices"
+          element={
+            <ProtectedRoute module="notices">
+              <NoticesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="helpdesk"
+          element={
+            <ProtectedRoute module="helpdesk">
+              <ComingSoon titleKey="helpdesk" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="directory"
+          element={
+            <ProtectedRoute module="directory">
+              <ComingSoon titleKey="directory" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="profile"
+          element={
+            <ProtectedRoute module="profile">
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="tenant-history"
+          element={
+            <ProtectedRoute module="dashboard">
+              <TenantHistoryPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/accounts"
+          element={
+            <ProtectedRoute module="accounts">
+              <AccountsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/pending-dues"
+          element={
+            <ProtectedRoute module="pending_dues">
+              <ComingSoon titleKey="pendingDues" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/cashbook"
+          element={
+            <ProtectedRoute module="cashbook">
+              <CashbookPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/rent"
+          element={
+            <ProtectedRoute module="rent">
+              <RentAndNocPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/letters"
+          element={
+            <ProtectedRoute module="letters">
+              <ComingSoon titleKey="letters" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/jatra"
+          element={
+            <ProtectedRoute module="jatra">
+              <ComingSoon titleKey="jatra" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/reports"
+          element={
+            <ProtectedRoute module="reports">
+              <ComingSoon titleKey="reports" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/investments"
+          element={
+            <ProtectedRoute module="investments">
+              <InvestmentsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/archive"
+          element={
+            <ProtectedRoute module="archive">
+              <ComingSoon titleKey="archive" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/members"
+          element={
+            <ProtectedRoute module="members_mgmt">
+              <MembersManagementPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/settings"
+          element={
+            <ProtectedRoute module="settings">
+              <RolePermissionsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <AuthProvider>
+        <HashRouter>
+          <AppRoutes />
+          <PwaInstallBanner />
+        </HashRouter>
+      </AuthProvider>
+    </LanguageProvider>
+  );
+}

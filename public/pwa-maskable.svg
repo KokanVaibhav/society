@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="kvGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#6d28d9" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#kvGrad)" />
+  <path d="M256 108L116 218h38v176h204V218h38L256 108z" fill="none" stroke="#ffffff" stroke-width="24" stroke-linejoin="round" />
+  <text x="256" y="322" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="112" font-weight="900" letter-spacing="2">
+    KV
+  </text>
+</svg>
