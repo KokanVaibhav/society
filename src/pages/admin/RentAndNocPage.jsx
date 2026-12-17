@@ -121,7 +121,6 @@ export default function RentAndNocPage() {
     );
   }, [flats, profiles]);
 
-  // Match each rent record with its corresponding NOC Charges row in society_accounts
   const nocAccountByLease = useMemo(() => {
     const map = {};
     leases.forEach((lease) => {
@@ -324,18 +323,18 @@ export default function RentAndNocPage() {
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : v);
 
   return (
-    <div className="space-y-3 text-xs">
-      {/* Top Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <KeyRound className="w-5 h-5" />
+    <div className="space-y-2 sm:space-y-2.5 text-xs">
+      {/* Compact Top Bar: Single row on Mobile & Desktop */}
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4" />
           </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-              {t('rent')} & NOC
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
+              {t('rent')}
             </h1>
-            <p className="text-[11px] text-slate-500">
+            <p className="hidden sm:block text-[10px] text-slate-500 leading-tight truncate">
               {isMarathi
                 ? '११-महिन्यांचे करार, NOC थकबाकी व घरमालक भाडेकरू माहिती ट्रॅकिंग'
                 : '11-month leases, NOC dues & owner-submitted tenant records'}
@@ -349,17 +348,17 @@ export default function RentAndNocPage() {
             setEditingRecord(null);
             setModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold shadow-2xs cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold shadow-2xs cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <Plus className="w-4 h-4" />
-          <span>{isMarathi ? '+ नवीन नोंद' : '+ New Entry'}</span>
+          <Plus className="w-3.5 h-3.5" />
+          <span>{isMarathi ? 'नवीन नोंद' : 'New Entry'}</span>
         </button>
       </div>
 
       {/* Search + Year Filter */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-        <div className="sm:col-span-3 relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 sm:gap-2">
+        <div className="col-span-2 sm:col-span-3 relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
             type="text"
             value={search}
@@ -369,7 +368,7 @@ export default function RentAndNocPage() {
                 ? 'फ्लॅट नं., घरमालक किंवा भाडेकरू शोधा...'
                 : 'Search flat no., owner or tenant...'
             }
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full pl-8 pr-2.5 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
@@ -377,7 +376,7 @@ export default function RentAndNocPage() {
           <select
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-800 cursor-pointer"
+            className="w-full px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white font-bold text-slate-800 cursor-pointer"
           >
             <option value="ALL">{isMarathi ? 'सर्व वर्षे' : 'All Years'}</option>
             {availableYears.map((yr) => (
@@ -389,90 +388,90 @@ export default function RentAndNocPage() {
         </div>
       </div>
 
-      {/* 5 Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-        <div className="rounded-xl bg-indigo-50/80 border-t-4 border-indigo-600 p-2.5">
-          <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+      {/* Compact Summary Cards: Horizontal scroll (no scrollbar) on Mobile, 5-col Grid on Desktop */}
+      <div className="flex sm:grid sm:grid-cols-5 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
+        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-indigo-50/80 border-t-4 border-indigo-600 px-2.5 py-1.5">
+          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
             {isMarathi ? 'भाडेकरू खोल्या' : 'Active Flats'}
           </div>
           <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-xl font-black text-slate-900 tabular-nums">
+            <span className="text-base sm:text-lg font-black text-slate-900 tabular-nums leading-none">
               {fmtNum(metrics.activeCount)}
             </span>
-            <span className="text-[10px] text-slate-500">Flats</span>
+            <span className="text-[9px] text-slate-500">Flats</span>
           </div>
-          <div className="text-[10px] font-bold text-indigo-700 mt-0.5">● Active</div>
+          <div className="text-[9px] font-bold text-indigo-700 mt-0.5 truncate">● Active</div>
         </div>
 
-        <div className="rounded-xl bg-orange-50/80 border-t-4 border-orange-500 p-2.5">
-          <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-orange-50/80 border-t-4 border-orange-500 px-2.5 py-1.5">
+          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
             {isMarathi ? 'लवकरच संपणारे' : 'Expiring Soon'}
           </div>
           <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-xl font-black text-rose-600 tabular-nums">
+            <span className="text-base sm:text-lg font-black text-rose-600 tabular-nums leading-none">
               {fmtNum(metrics.expiringCount)}
             </span>
-            <span className="text-[10px] text-slate-500">Flats</span>
+            <span className="text-[9px] text-slate-500">Flats</span>
           </div>
-          <div className="text-[10px] font-bold text-orange-700 mt-0.5">
+          <div className="text-[9px] font-bold text-orange-700 mt-0.5 truncate">
             {isMarathi ? 'नूतनीकरण' : 'Renewal'}
           </div>
         </div>
 
-        <div className="rounded-xl bg-purple-50/80 border-t-4 border-purple-600 p-2.5">
-          <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-purple-50/80 border-t-4 border-purple-600 px-2.5 py-1.5">
+          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
             {isMarathi ? 'माहिती अपूर्ण' : 'Missing Info'}
           </div>
           <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-xl font-black text-purple-700 tabular-nums">
+            <span className="text-base sm:text-lg font-black text-purple-700 tabular-nums leading-none">
               {fmtNum(metrics.missingCount)}
             </span>
-            <span className="text-[10px] text-slate-500">Flats</span>
+            <span className="text-[9px] text-slate-500">Flats</span>
           </div>
-          <div className="text-[10px] font-bold text-purple-700 mt-0.5">
+          <div className="text-[9px] font-bold text-purple-700 mt-0.5 truncate">
             {isMarathi ? 'अपूर्ण प्रोफाइल' : 'Incomplete'}
           </div>
         </div>
 
-        <div className="rounded-xl bg-emerald-50/80 border-t-4 border-emerald-600 p-2.5">
-          <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+        <div className="min-w-[136px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-emerald-50/80 border-t-4 border-emerald-600 px-2.5 py-1.5">
+          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
             {isMarathi ? 'NOC जमा खोल्या' : 'NOC Paid'}
           </div>
           <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-xl font-black text-emerald-700 tabular-nums">
+            <span className="text-base sm:text-lg font-black text-emerald-700 tabular-nums leading-none">
               {fmtNum(metrics.paidCount)}
             </span>
-            <span className="text-[10px] text-slate-500">Flats</span>
+            <span className="text-[9px] text-slate-500">Flats</span>
           </div>
-          <div className="text-[10px] font-extrabold text-emerald-800 mt-0.5 tabular-nums">
+          <div className="text-[9px] font-extrabold text-emerald-800 mt-0.5 tabular-nums truncate">
             {fmtAmt(metrics.collectedAmt)} {isMarathi ? 'जमा' : 'Collected'}
           </div>
         </div>
 
-        <div className="col-span-2 sm:col-span-1 rounded-xl bg-rose-50/80 border-t-4 border-rose-600 p-2.5">
-          <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+        <div className="min-w-[136px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-rose-50/80 border-t-4 border-rose-600 px-2.5 py-1.5">
+          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
             {isMarathi ? 'NOC थकीत खोल्या' : 'NOC Pending'}
           </div>
           <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-xl font-black text-rose-600 tabular-nums">
+            <span className="text-base sm:text-lg font-black text-rose-600 tabular-nums leading-none">
               {fmtNum(metrics.unpaidCount)}
             </span>
-            <span className="text-[10px] text-slate-500">Flats</span>
+            <span className="text-[9px] text-slate-500">Flats</span>
           </div>
-          <div className="text-[10px] font-extrabold text-rose-700 mt-0.5 tabular-nums">
+          <div className="text-[9px] font-extrabold text-rose-700 mt-0.5 tabular-nums truncate">
             {fmtAmt(metrics.pendingAmt)} {isMarathi ? 'बाकी' : 'Pending'}
           </div>
         </div>
       </div>
 
       {/* Filter Chips */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
         {CHIP_FILTERS.map((cf) => (
           <button
             key={cf.key}
             type="button"
             onClick={() => setChipFilter(cf.key)}
-            className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition cursor-pointer ${
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
               chipFilter === cf.key
                 ? 'bg-indigo-600 text-white shadow-2xs'
                 : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
@@ -484,7 +483,7 @@ export default function RentAndNocPage() {
       </div>
 
       {/* Rent Records List */}
-      <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 divide-y divide-slate-100">
         {loading ? (
           <div className="p-6 text-center text-slate-500">{t('loading')}</div>
         ) : filteredLeases.length === 0 ? (
@@ -501,11 +500,11 @@ export default function RentAndNocPage() {
             return (
               <div
                 key={rec.id}
-                className="p-3.5 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                className="p-3 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
               >
                 {/* Left: Flat, Owner, Tenant, Period & Docs */}
                 <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="text-sm font-black text-slate-900">
                       {isMarathi ? 'खोली' : 'Flat'} {fmtNum(rec.flat_no)}
                     </span>
@@ -559,7 +558,7 @@ export default function RentAndNocPage() {
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
                       <CalendarClock className="w-3.5 h-3.5 text-indigo-600" />
                       {formatShortDate(rec.start_date, {
@@ -622,7 +621,7 @@ export default function RentAndNocPage() {
                 </div>
 
                 {/* Right: NOC Status, Pay Action, Reminder & Edit */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
                   <div className="text-right mr-1">
                     <div className="text-xs font-black text-slate-900 tabular-nums">
                       NOC: {fmtAmt(rec.noc_amount || 2000)}
@@ -650,7 +649,7 @@ export default function RentAndNocPage() {
                       type="button"
                       disabled={markingPaidId === rec.id}
                       onClick={() => handleMarkNocPaid(rec)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold cursor-pointer"
                     >
                       {markingPaidId === rec.id
                         ? '...'
@@ -676,7 +675,7 @@ export default function RentAndNocPage() {
                       setEditingRecord(rec);
                       setModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     <span>{isMarathi ? 'एडिट' : 'Edit'}</span>

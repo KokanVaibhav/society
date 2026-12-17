@@ -17,6 +17,7 @@ import {
   Archive,
   UserCog,
   Settings,
+  Mail,
 } from 'lucide-react';
 
 // Primary mobile bottom tabs (max 4 + Menu)
@@ -54,7 +55,6 @@ export const NAV_SECTIONS = [
       { path: '/admin/letters', labelKey: 'letters', module: 'letters', icon: FileText },
       { path: '/admin/jatra', labelKey: 'jatra', module: 'jatra', icon: Sparkles },
       { path: '/admin/reports', labelKey: 'reports', module: 'reports', icon: BarChart3 },
-      
     ],
   },
   {
@@ -64,6 +64,7 @@ export const NAV_SECTIONS = [
     items: [
       { path: '/admin/archive', labelKey: 'archive', module: 'archive', icon: Archive },
       { path: '/admin/members', labelKey: 'members', module: 'members_mgmt', icon: UserCog },
+      { path: '/admin/email-templates', labelKey: 'Email', module: 'settings', icon: Mail },
       { path: '/admin/settings', labelKey: 'settings', module: 'settings', icon: Settings },
     ],
   },

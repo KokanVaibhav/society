@@ -1,6 +1,13 @@
 // src/components/rent/RentEntryModal.jsx
 import React, { useEffect, useState } from 'react';
-import { FileCheck2, FileUp, X } from 'lucide-react';
+import {
+  FileCheck2,
+  FileUp,
+  Home,
+  MessageSquareText,
+  User,
+  X,
+} from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -9,16 +16,24 @@ import {
   getDefaultElevenMonthPeriod,
   normalizeVehicleNumber,
 } from '../../utils/rentHelpers';
-import { buildAgreementPdfFromInputs } from '../../utils/agreementPdfHelper';
-import { uploadAgreementViaEdgeFunction } from '../../utils/directDriveUpload';
+import {
+  buildAgreementPdfFromInputs,
+  buildAgreementPdfName,
+} from '../../utils/agreementPdfHelper';
+import {
+  DRIVE_FOLDERS,
+  SOCIETY_DRIVE_ROOT_ID,
+  buildDriveSubPath,
+  uploadToGoogleDriveViaScript,
+} from '../../utils/directDriveUpload';
 import { toMarathiDigits } from '../../utils/formatters';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 
 function createInitialForm(defaultYear) {
   const period = getDefaultElevenMonthPeriod(defaultYear);
-  const code = `R-${Date.now().toString().slice(-8)}`;
+  const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
   return {
-    recordCode: code,
+    recordCode: `R-${stamp}`,
     flatNo: '',
     ownerName: '',
     startDate: period.startDate,
@@ -48,7 +63,7 @@ export default function RentEntryModal({
   editingRecord = null,
   flatOptions = [],
   actorName = 'Admin',
-  driveFolderId = import.meta.env.VITE_RENT_DRIVE_FOLDER_ID || '1_BhsTxRtEEFN4jZfdjAxMhrhsnjH-d1x',
+  driveFolderId = SOCIETY_DRIVE_ROOT_ID,
   onSaved,
 }) {
   const { isMarathi } = useLanguage();
@@ -73,10 +88,15 @@ export default function RentEntryModal({
         editingRecord.police_verification === true ||
         editingRecord.police_verification === 'Yes';
 
+      const fallbackCode =
+        editingRecord.record_code ||
+        `R-${editingRecord.flat_no || '0'}-${new Date()
+          .toISOString()
+          .replace(/[-:T.Z]/g, '')
+          .slice(0, 14)}`;
+
       setForm({
-        recordCode:
-          editingRecord.record_code ||
-          `R-${editingRecord.flat_no || '0'}-${Date.now().toString().slice(-6)}`,
+        recordCode: fallbackCode,
         flatNo: editingRecord.flat_no || '',
         ownerName: editingRecord.owner_name || '',
         startDate: editingRecord.start_date
@@ -139,16 +159,24 @@ export default function RentEntryModal({
       return;
     }
 
+    const expectedName = buildAgreementPdfName({
+      year: form.financialYear,
+      flatNo: form.flatNo,
+      recordCode: form.recordCode,
+      prefix: 'Agreement',
+    });
+
     try {
       const prepared = await buildAgreementPdfFromInputs({
         files,
         year: form.financialYear,
         flatNo: form.flatNo,
         recordCode: form.recordCode,
+        prefix: 'Agreement',
       });
       setSelectedFiles(files);
       setPdfMeta({
-        fileName: prepared.fileName,
+        fileName: prepared.fileName || expectedName,
         pageCount: prepared.pageCount,
         sizeKb: Math.max(1, Math.round(prepared.sizeBytes / 1024)),
       });
@@ -183,8 +211,11 @@ export default function RentEntryModal({
 
     setSaving(true);
     const isEditing = Boolean(editingRecord?.id);
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
     const recordCode =
-      form.recordCode.trim() || `R-${form.flatNo.trim()}-${Date.now().toString().slice(-6)}`;
+      form.recordCode.trim() || `R-${form.flatNo.trim()}-${stamp}`;
+    const targetYear = form.financialYear.trim();
+    const targetFlat = form.flatNo.trim();
 
     let finalLink = form.agreementFileLink.trim() || null;
     let finalRefId = form.refId.trim() || null;
@@ -194,27 +225,27 @@ export default function RentEntryModal({
       if (selectedFiles.length > 0) {
         const prepared = await buildAgreementPdfFromInputs({
           files: selectedFiles,
-          year: form.financialYear,
-          flatNo: form.flatNo.trim(),
+          year: targetYear,
+          flatNo: targetFlat,
           recordCode,
+          prefix: 'Agreement',
         });
         finalAgreementSubmit = 'Yes';
 
-        console.log('[RentEntryModal] Uploading PDF via Edge Function:', {
-          fileName: prepared.fileName,
-          sizeBytes: prepared.sizeBytes,
-          driveFolderId,
-        });
-
-        const uploaded = await uploadAgreementViaEdgeFunction({
+        const uploaded = await uploadToGoogleDriveViaScript({
+          moduleKey: 'rent',
+          parentFolderId: driveFolderId || SOCIETY_DRIVE_ROOT_ID,
+          subFolderName: buildDriveSubPath(DRIVE_FOLDERS.RENT_AGREEMENT, targetYear),
           blob: prepared.blob,
           base64: prepared.base64,
           fileName: prepared.fileName,
           mimeType: prepared.mimeType,
-          folderId: driveFolderId,
+          makeAnyoneView: false,
         });
 
-        if (uploaded?.webViewLink) finalLink = uploaded.webViewLink;
+        if (uploaded?.previewUrl || uploaded?.webViewLink) {
+          finalLink = uploaded.previewUrl || uploaded.webViewLink;
+        }
         if (uploaded?.id) finalRefId = uploaded.id;
       }
     } catch (err) {
@@ -228,12 +259,12 @@ export default function RentEntryModal({
 
     const payload = {
       record_code: recordCode,
-      flat_no: form.flatNo.trim(),
+      flat_no: targetFlat,
       owner_name: form.ownerName.trim() || null,
       start_date: form.startDate,
       end_date: form.endDate,
       noc_amount: Number(form.nocAmount) || 2000,
-      financial_year: form.financialYear.trim(),
+      financial_year: targetYear,
       status: form.status,
       agreement_submit: finalAgreementSubmit,
       police_verification: form.policeVerification ? 'Yes' : 'No',
@@ -297,17 +328,20 @@ export default function RentEntryModal({
     if (typeof onSaved === 'function') onSaved(savedRow);
   };
 
+  const labelCls = 'block text-[10px] font-bold text-slate-600 mb-0.5 truncate';
+  const inputCls =
+    'w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500';
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3">
+    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-2">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-xl rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs max-h-[90vh] flex flex-col"
+        className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
       >
-        {/* Modal Header */}
-        <div className="px-4 py-3 bg-indigo-600 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileCheck2 className="w-4 h-4" />
-            <span className="text-sm font-extrabold">
+        <div className="px-3.5 py-2 bg-indigo-600 text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileCheck2 className="w-4 h-4 shrink-0" />
+            <span className="text-xs sm:text-sm font-extrabold truncate">
               {editingRecord
                 ? isMarathi
                   ? 'भाडेकरू व NOC नोंद एडिट करा'
@@ -320,329 +354,360 @@ export default function RentEntryModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-full bg-white/20 hover:bg-white/30 text-white cursor-pointer"
+            className="p-1 rounded-full bg-white/20 hover:bg-white/30 text-white cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Form Body */}
-        <div className="p-4 overflow-y-auto space-y-3 flex-1">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'फ्लॅट / खोली क्रमांक *' : 'Flat / Room No. *'}
-              </label>
-              {flatOptions.length > 0 ? (
-                <select
-                  value={form.flatNo}
-                  onChange={(e) => handleFlatSelect(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
-                >
-                  <option value="">{isMarathi ? 'निवडा...' : 'Select...'}</option>
-                  {flatOptions.map((f) => (
-                    <option key={f.flatNo} value={f.flatNo}>
-                      {f.flatNo} {f.ownerName ? `(${f.ownerName})` : ''}
-                    </option>
-                  ))}
-                </select>
-              ) : (
+        <div className="p-2 sm:p-3 space-y-1.5 overflow-y-auto flex-1">
+          {/* Section 1: Flat, Owner & Agreement Terms */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-indigo-700">
+                <Home className="w-3 h-3" />
+                {isMarathi ? '१. फ्लॅट, मालक व करार मुदत' : '1. Flat, Owner & Agreement'}
+              </span>
+              <span className="text-[10px] font-semibold text-slate-400">
+                {form.recordCode}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'फ्लॅट / खोली क्र. *' : 'Flat / Room No. *'}
+                </label>
+                {flatOptions.length > 0 ? (
+                  <select
+                    value={form.flatNo}
+                    onChange={(e) => handleFlatSelect(e.target.value)}
+                    className={`${inputCls} font-bold`}
+                  >
+                    <option value="">{isMarathi ? 'निवडा...' : 'Select...'}</option>
+                    {flatOptions.map((f) => (
+                      <option key={f.flatNo} value={f.flatNo}>
+                        {f.flatNo} {f.ownerName ? `(${f.ownerName})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={form.flatNo}
+                    onChange={(e) => handleFlatSelect(e.target.value)}
+                    placeholder="101 / 204"
+                    className={`${inputCls} font-bold`}
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'घरमालकाचे नाव' : 'Owner Name'}
+                </label>
                 <input
                   type="text"
-                  value={form.flatNo}
-                  onChange={(e) => handleFlatSelect(e.target.value)}
-                  placeholder="101 / 204"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
+                  value={form.ownerName}
+                  onChange={(e) => setForm((f) => ({ ...f, ownerName: e.target.value }))}
+                  className={inputCls}
                 />
-              )}
+              </div>
             </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'घरमालकाचे नाव' : 'Owner Name'}
-              </label>
-              <input
-                type="text"
-                value={form.ownerName}
-                onChange={(e) => setForm((f) => ({ ...f, ownerName: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-              />
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'सुरुवात तारीख *' : 'Start Date *'}
+                </label>
+                <input
+                  type="date"
+                  value={form.startDate}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'शेवटची तारीख (११ म.) *' : 'End Date (11M) *'}
+                </label>
+                <input
+                  type="date"
+                  value={form.endDate}
+                  onChange={(e) => setForm((f) => ({ ...f, endDate: e.target.value }))}
+                  className={inputCls}
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'सुरुवात तारीख (Start Date) *' : 'Start Date *'}
-              </label>
-              <input
-                type="date"
-                value={form.startDate}
-                onChange={(e) => handleStartDateChange(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-              />
-            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              <div>
+                <label className={labelCls}>{isMarathi ? 'NOC (₹)' : 'NOC (₹)'}</label>
+                <input
+                  type="number"
+                  value={form.nocAmount}
+                  onChange={(e) => setForm((f) => ({ ...f, nocAmount: e.target.value }))}
+                  className={`${inputCls} font-bold`}
+                />
+              </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi
-                  ? 'शेवटची तारीख (११ महिने / करारानुसार) *'
-                  : 'End Date (11M / Agreement) *'}
-              </label>
-              <input
-                type="date"
-                value={form.endDate}
-                onChange={(e) => setForm((f) => ({ ...f, endDate: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-              />
-            </div>
+              <div>
+                <label className={labelCls}>{isMarathi ? 'आर्थिक वर्ष *' : 'FY Year *'}</label>
+                <input
+                  type="text"
+                  value={form.financialYear}
+                  onChange={(e) => setForm((f) => ({ ...f, financialYear: e.target.value }))}
+                  placeholder="2026"
+                  className={`${inputCls} font-bold`}
+                />
+              </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'NOC रक्कम (₹)' : 'NOC Amount (₹)'}
-              </label>
-              <input
-                type="number"
-                value={form.nocAmount}
-                onChange={(e) => setForm((f) => ({ ...f, nocAmount: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
-              />
-            </div>
+              <div>
+                <label className={labelCls}>{isMarathi ? 'स्थिती' : 'Status'}</label>
+                <select
+                  value={form.status}
+                  onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
+                  className={`${inputCls} font-bold`}
+                >
+                  <option value="Active">Active</option>
+                  <option value="In-Active">In-Active</option>
+                  <option value="Left">Left</option>
+                </select>
+              </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'आर्थिक वर्ष *' : 'Financial Year *'}
-              </label>
-              <input
-                type="text"
-                value={form.financialYear}
-                onChange={(e) => setForm((f) => ({ ...f, financialYear: e.target.value }))}
-                placeholder="2026"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'स्थिती (Status)' : 'Status'}
-              </label>
-              <select
-                value={form.status}
-                onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
-              >
-                <option value="Active">Active</option>
-                <option value="In-Active">In-Active</option>
-                <option value="Left">Left / Vacated</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'नोंद माध्यम' : 'Handled Via'}
-              </label>
-              <select
-                value={form.sourceType}
-                onChange={(e) => setForm((f) => ({ ...f, sourceType: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold"
-              >
-                <option value="Direct">Direct</option>
-                <option value="Agent">Agent</option>
-              </select>
+              <div>
+                <label className={labelCls}>{isMarathi ? 'माध्यम' : 'Via'}</label>
+                <select
+                  value={form.sourceType}
+                  onChange={(e) => setForm((f) => ({ ...f, sourceType: e.target.value }))}
+                  className={`${inputCls} font-bold`}
+                >
+                  <option value="Direct">Direct</option>
+                  <option value="Agent">Agent</option>
+                </select>
+              </div>
             </div>
 
             {form.sourceType === 'Agent' && (
-              <>
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    {isMarathi ? 'एजंटचे नाव' : 'Agent Name'}
-                  </label>
+                  <label className={labelCls}>{isMarathi ? 'एजंटचे नाव' : 'Agent Name'}</label>
                   <input
                     type="text"
                     value={form.agentName}
                     onChange={(e) => setForm((f) => ({ ...f, agentName: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                    className={inputCls}
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    {isMarathi ? 'एजंट मोबाईल' : 'Agent Mobile'}
-                  </label>
+                  <label className={labelCls}>{isMarathi ? 'एजंट मोबाईल' : 'Agent Mobile'}</label>
                   <input
                     type="text"
                     value={form.agentMobile}
                     onChange={(e) => setForm((f) => ({ ...f, agentMobile: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                    className={inputCls}
                   />
                 </div>
-              </>
-            )}
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'भाडेकरूचे नाव' : 'Tenant Name'}
-              </label>
-              <input
-                type="text"
-                value={form.rentPersonName}
-                onChange={(e) => setForm((f) => ({ ...f, rentPersonName: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'भाडेकरू मोबाईल' : 'Tenant Mobile'}
-              </label>
-              <input
-                type="text"
-                value={form.rentPersonMobile}
-                onChange={(e) => setForm((f) => ({ ...f, rentPersonMobile: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'भाडेकरू दुचाकी (Two-Wheeler)' : 'Tenant Two-Wheeler'}
-              </label>
-              <input
-                type="text"
-                value={form.tenantTwoWheeler}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, tenantTwoWheeler: e.target.value.toUpperCase() }))
-                }
-                placeholder="MH01AB1234"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 uppercase font-semibold"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                {isMarathi ? 'भाडेकरू चारचाकी (Four-Wheeler)' : 'Tenant Four-Wheeler'}
-              </label>
-              <input
-                type="text"
-                value={form.tenantFourWheeler}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, tenantFourWheeler: e.target.value.toUpperCase() }))
-                }
-                placeholder="MH01CD5678"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 uppercase font-semibold"
-              />
-            </div>
-          </div>
-
-          {/* Switches: Agreement & Police Verification */}
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.agreementSubmit}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, agreementSubmit: e.target.checked }))
-                }
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              <span>{isMarathi ? 'करार जमा (Agreement)' : 'Agreement Submitted'}</span>
-            </label>
-
-            <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.policeVerification}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, policeVerification: e.target.checked }))
-                }
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              <span>{isMarathi ? 'पोलीस व्हेरिफिकेशन' : 'Police Verification'}</span>
-            </label>
-          </div>
-
-          {/* Photo-to-PDF or PDF File Picker */}
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              {isMarathi
-                ? 'करार PDF किंवा पानांचे फोटो निवडा (कमाल २ MB • ऑटो-PDF & Drive)'
-                : 'Agreement PDF or Page Photos (Max 2 MB • Auto-PDF & Drive)'}
-            </label>
-            <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-slate-700 font-semibold cursor-pointer hover:border-indigo-400">
-              <FileUp className="w-4 h-4 text-indigo-600 shrink-0" />
-              <span className="truncate">
-                {selectedFiles.length > 0
-                  ? isMarathi
-                    ? `${fmtNum(selectedFiles.length)} फाइल निवडली`
-                    : `${selectedFiles.length} file(s) selected`
-                  : isMarathi
-                  ? 'PDF किंवा १+ पानांचे फोटो निवडा (<= २ MB)'
-                  : 'Select PDF or 1+ Page Photos (<= 2 MB)'}
-              </span>
-              <input
-                type="file"
-                multiple
-                accept="application/pdf,image/*"
-                onChange={handleFilesSelect}
-                className="hidden"
-              />
-            </label>
-            {pdfMeta && (
-              <div className="text-[10px] font-bold text-emerald-700 mt-1 break-all">
-                {pdfMeta.fileName} ({fmtNum(pdfMeta.pageCount)}{' '}
-                {isMarathi ? 'पाने' : 'pg'}, ~{fmtNum(pdfMeta.sizeKb)} KB)
               </div>
             )}
           </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              {isMarathi ? 'करार दस्तऐवज लिंक / फाइल संदर्भ' : 'Agreement Document Link / Ref'}
-            </label>
-            <input
-              type="text"
-              value={form.agreementFileLink}
-              onChange={(e) => setForm((f) => ({ ...f, agreementFileLink: e.target.value }))}
-              placeholder="https://drive.google.com/..."
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-            />
+          {/* Section 2: Tenant & Vehicle Details */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 space-y-1">
+            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700">
+              <User className="w-3 h-3" />
+              {isMarathi ? '२. भाडेकरू व वाहन तपशील' : '2. Tenant & Vehicles'}
+            </span>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'भाडेकरूचे नाव' : 'Tenant Name'}
+                </label>
+                <input
+                  type="text"
+                  value={form.rentPersonName}
+                  onChange={(e) => setForm((f) => ({ ...f, rentPersonName: e.target.value }))}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'भाडेकरू मोबाईल' : 'Tenant Mobile'}
+                </label>
+                <input
+                  type="text"
+                  value={form.rentPersonMobile}
+                  onChange={(e) => setForm((f) => ({ ...f, rentPersonMobile: e.target.value }))}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'दुचाकी (Two-Wheeler)' : 'Two-Wheeler'}
+                </label>
+                <input
+                  type="text"
+                  value={form.tenantTwoWheeler}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, tenantTwoWheeler: e.target.value.toUpperCase() }))
+                  }
+                  placeholder="MH01AB1234"
+                  className={`${inputCls} uppercase font-semibold`}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'चारचाकी (Four-Wheeler)' : 'Four-Wheeler'}
+                </label>
+                <input
+                  type="text"
+                  value={form.tenantFourWheeler}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, tenantFourWheeler: e.target.value.toUpperCase() }))
+                  }
+                  placeholder="MH01CD5678"
+                  className={`${inputCls} uppercase font-semibold`}
+                />
+              </div>
+            </div>
           </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              {isMarathi ? 'भाडेकरू अतिरिक्त तपशील' : 'Tenant Details / Notes'}
-            </label>
-            <input
-              type="text"
-              value={form.rentPersonDetails}
-              onChange={(e) => setForm((f) => ({ ...f, rentPersonDetails: e.target.value }))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-            />
+          {/* Section 3: Documents & Verification */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-800">
+                <FileUp className="w-3 h-3" />
+                {isMarathi ? '३. दस्तऐवज व पडताळणी' : '3. Documents & Verification'}
+              </span>
+
+              <div className="flex items-center gap-3 text-[10px]">
+                <label className="inline-flex items-center gap-1 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.agreementSubmit}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, agreementSubmit: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-indigo-600"
+                  />
+                  <span>{isMarathi ? 'करार जमा' : 'Agreement'}</span>
+                </label>
+
+                <label className="inline-flex items-center gap-1 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.policeVerification}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, policeVerification: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-indigo-600"
+                  />
+                  <span>{isMarathi ? 'पोलीस पडताळणी' : 'Police Verif.'}</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'PDF / फोटो (कमाल २ MB)' : 'PDF / Photos (Max 2 MB)'}
+                </label>
+                <label className="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-dashed border-slate-300 bg-white text-slate-700 font-semibold text-[11px] cursor-pointer hover:border-indigo-400">
+                  <FileUp className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span className="truncate">
+                    {selectedFiles.length > 0
+                      ? isMarathi
+                        ? `${fmtNum(selectedFiles.length)} फाइल निवडली`
+                        : `${selectedFiles.length} file(s) selected`
+                      : isMarathi
+                      ? 'PDF किंवा फोटो निवडा'
+                      : 'Choose PDF or Photos'}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="application/pdf,image/*"
+                    onChange={handleFilesSelect}
+                    className="hidden"
+                  />
+                </label>
+                {pdfMeta && (
+                  <div className="text-[9px] font-bold text-emerald-700 mt-0.5 truncate">
+                    {pdfMeta.fileName} ({fmtNum(pdfMeta.pageCount)}{' '}
+                    {isMarathi ? 'पाने' : 'pg'}, ~{fmtNum(pdfMeta.sizeKb)} KB)
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'करार लिंक / संदर्भ' : 'Agreement Link / Ref'}
+                </label>
+                <input
+                  type="text"
+                  value={form.agreementFileLink}
+                  onChange={(e) => setForm((f) => ({ ...f, agreementFileLink: e.target.value }))}
+                  placeholder="https://drive.google.com/..."
+                  className={inputCls}
+                />
+              </div>
+            </div>
           </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              {isMarathi ? 'शेरा (Admin Remarks)' : 'Admin Remarks'}
-            </label>
-            <textarea
-              rows={2}
-              value={form.adminRemarks}
-              onChange={(e) => setForm((f) => ({ ...f, adminRemarks: e.target.value }))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
-            />
+          {/* Section 4: Notes & Remarks */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 space-y-1">
+            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-slate-700">
+              <MessageSquareText className="w-3 h-3" />
+              {isMarathi ? '४. अतिरिक्त माहिती व शेरा' : '4. Notes & Remarks'}
+            </span>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'भाडेकरू तपशील' : 'Tenant Details'}
+                </label>
+                <input
+                  type="text"
+                  value={form.rentPersonDetails}
+                  onChange={(e) => setForm((f) => ({ ...f, rentPersonDetails: e.target.value }))}
+                  placeholder={isMarathi ? 'कुटुंब / नोकरी तपशील' : 'Family / occupation notes'}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'शेरा (Admin Remarks)' : 'Admin Remarks'}
+                </label>
+                <input
+                  type="text"
+                  value={form.adminRemarks}
+                  onChange={(e) => setForm((f) => ({ ...f, adminRemarks: e.target.value }))}
+                  placeholder={isMarathi ? 'प्रशासकीय टीप' : 'Internal remarks'}
+                  className={inputCls}
+                />
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+        <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
           >
             {isMarathi ? 'रद्द करा' : 'Cancel'}
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-extrabold cursor-pointer"
+            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
           >
             {saving
               ? isMarathi

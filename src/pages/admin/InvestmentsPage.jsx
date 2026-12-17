@@ -146,23 +146,23 @@ export default function InvestmentsPage() {
   };
 
   return (
-    <div className="space-y-3">
-      {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200/90 rounded-2xl px-3.5 py-2.5 shadow-2xs">
-        <div className="flex items-center gap-2">
+    <div className="space-y-2 sm:space-y-2.5">
+      {/* Compact Top Header: Single row on Mobile & Desktop */}
+      <div className="flex items-center justify-between gap-1.5 bg-white border border-slate-200/90 rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 shadow-2xs">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => navigate(-1)}
-            className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+            className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer shrink-0"
             title={isMarathi ? 'मागे जा' : 'Back'}
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
               {isMarathi ? 'गुंतवणूक' : 'Investments'}
             </h1>
-            <p className="text-[11px] text-slate-500">
+            <p className="hidden sm:block text-[10px] text-slate-500 leading-tight">
               {isMarathi
                 ? 'नवीनतम ठेव तारीख वर • बंद नोंदी सर्वात खाली'
                 : 'Latest start date on top • Closed at bottom'}
@@ -170,38 +170,38 @@ export default function InvestmentsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={fetchInvestments}
-            className="p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
             title={isMarathi ? 'रिफ्रेश करा' : 'Refresh'}
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
           <button
             type="button"
             onClick={() => openInvestmentPrintView(filteredRows, isMarathi)}
-            className="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 text-xs font-extrabold hover:bg-rose-100/70 flex items-center gap-1 cursor-pointer"
+            className="px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 text-[11px] sm:text-xs font-extrabold hover:bg-rose-100/70 flex items-center gap-1 cursor-pointer"
           >
-            <FileDown className="w-3.5 h-3.5" />
+            <FileDown className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             <span>PDF</span>
           </button>
 
           <button
             type="button"
             onClick={openAddModal}
-            className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold hover:bg-blue-700 flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl bg-blue-600 text-white text-[11px] sm:text-xs font-extrabold hover:bg-blue-700 flex items-center gap-1 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{isMarathi ? '+ नवीन' : '+ New'}</span>
+            <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+            <span>{isMarathi ? 'नवीन' : 'New'}</span>
           </button>
         </div>
       </div>
 
-      {/* Horizontal Summary Cards (Total, Banks, Holders) */}
-      <div className="flex gap-2.5 overflow-x-auto pb-1 snap-x">
+      {/* Slim Horizontal Summary Cards (No scrollbar on Mobile, Compact Height on All Screens) */}
+      <div className="flex gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5">
         <button
           type="button"
           onClick={() => {
@@ -209,16 +209,16 @@ export default function InvestmentsPage() {
             setSelectedHolder('');
             setFilterTab('ACTIVE');
           }}
-          className="min-w-[190px] snap-start rounded-2xl bg-white border border-blue-200 px-3 py-2.5 text-left shadow-2xs hover:border-blue-400 transition cursor-pointer shrink-0"
+          className="min-w-[154px] sm:min-w-[175px] snap-start rounded-xl sm:rounded-2xl bg-white border border-blue-200 px-2.5 py-1.5 sm:px-3 sm:py-2 text-left shadow-2xs hover:border-blue-400 transition cursor-pointer shrink-0"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-blue-700">
-            <Wallet className="w-3.5 h-3.5" />
-            <span>{isMarathi ? 'एकूण गुंतवणूक' : 'Total Investment'}</span>
+          <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-blue-700 truncate">
+            <Wallet className="w-3 h-3 shrink-0" />
+            <span className="truncate">{isMarathi ? 'एकूण गुंतवणूक' : 'Total Investment'}</span>
           </div>
-          <div className="text-base font-black text-slate-900 mt-0.5 tabular-nums">
+          <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
             {formatINR(summaries.totalPrincipal, { marathiDigits: isMarathi })}
           </div>
-          <div className="text-[10px] text-slate-500">
+          <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
             {isMarathi
               ? `परतावा: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`
               : `Maturity: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`}
@@ -232,20 +232,20 @@ export default function InvestmentsPage() {
               key={`bank-${bank.label}`}
               type="button"
               onClick={() => toggleBankFilter(bank.label)}
-              className={`min-w-[170px] snap-start rounded-2xl px-3 py-2.5 text-left border transition cursor-pointer shrink-0 ${
+              className={`min-w-[146px] sm:min-w-[162px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
                 active
                   ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500'
                   : 'bg-white border-slate-200 hover:border-indigo-300'
               }`}
             >
-              <div className="flex items-center gap-1 text-[11px] font-bold text-slate-700 truncate">
-                <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
+                <Building2 className="w-3 h-3 text-indigo-600 shrink-0" />
                 <span className="truncate">{bank.label}</span>
               </div>
-              <div className="text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
                 {formatINR(bank.amount, { marathiDigits: isMarathi })}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
                 {isMarathi
                   ? `${toMarathiDigits(bank.count)} नोंदी`
                   : `${bank.count} entries`}
@@ -261,20 +261,20 @@ export default function InvestmentsPage() {
               key={`holder-${holder.label}`}
               type="button"
               onClick={() => toggleHolderFilter(holder.label)}
-              className={`min-w-[180px] snap-start rounded-2xl px-3 py-2.5 text-left border transition cursor-pointer shrink-0 ${
+              className={`min-w-[152px] sm:min-w-[170px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
                 active
                   ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
                   : 'bg-white border-slate-200 hover:border-emerald-300'
               }`}
             >
-              <div className="flex items-center gap-1 text-[11px] font-bold text-slate-700 truncate">
-                <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
+                <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
                 <span className="truncate">{holder.label}</span>
               </div>
-              <div className="text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
                 {formatINR(holder.amount, { marathiDigits: isMarathi })}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
                 {isMarathi
                   ? `${toMarathiDigits(holder.count)} गुंतवणूक`
                   : `${holder.count} investments`}
@@ -286,7 +286,7 @@ export default function InvestmentsPage() {
 
       {/* Filter Pills + Clear Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {[
             { id: 'ALL', label: isMarathi ? 'सर्व' : 'All' },
             { id: 'ACTIVE', label: isMarathi ? 'सक्रीय' : 'Active' },
@@ -298,7 +298,7 @@ export default function InvestmentsPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterTab(tab.id)}
-                className={`px-3.5 py-1 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                className={`px-3 py-1 rounded-full text-[11px] sm:text-xs font-extrabold border transition cursor-pointer ${
                   isSelected
                     ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -325,22 +325,22 @@ export default function InvestmentsPage() {
       </div>
 
       {errorMsg && (
-        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
           {errorMsg}
         </div>
       )}
 
       {loading ? (
-        <div className="rounded-2xl bg-white border border-slate-200 py-8 text-center text-xs font-semibold text-slate-500">
+        <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 py-6 text-center text-xs font-semibold text-slate-500">
           {isMarathi ? 'माहिती लोड होत आहे...' : 'Loading investments...'}
         </div>
       ) : filteredRows.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-slate-200 py-8 text-center text-xs font-semibold text-slate-500">
+        <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200 py-6 text-center text-xs font-semibold text-slate-500">
           {isMarathi ? 'कोणतीही गुंतवणूक नोंद आढळली नाही.' : 'No investment records found.'}
         </div>
       ) : (
         <>
-          {/* DESKTOP VIEW: Compact Table (1 below 1, more rows per screen) */}
+          {/* DESKTOP VIEW: Compact Table (unchanged clean list) */}
           <div className="hidden md:block bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -464,8 +464,8 @@ export default function InvestmentsPage() {
             </div>
           </div>
 
-          {/* MOBILE VIEW: Card List (only below md breakpoint) */}
-          <div className="md:hidden space-y-3">
+          {/* MOBILE VIEW: Extra-Compact Cards (more cards fit at once) */}
+          <div className="md:hidden space-y-2">
             {filteredRows.map((item) => {
               const daysLeft = getDaysRemaining(item.maturity_date);
               const normStatus = normalizeStatus(item.inv_status);
@@ -474,35 +474,37 @@ export default function InvestmentsPage() {
               return (
                 <div
                   key={`m-${item.id}`}
-                  className={`rounded-2xl bg-white border border-slate-200/90 p-3.5 shadow-2xs space-y-2.5 ${mobileAccentBorder(
+                  className={`rounded-xl bg-white border border-slate-200/90 px-2.5 py-2 shadow-2xs space-y-1.5 ${mobileAccentBorder(
                     item.inv_status
                   )} ${normStatus === 'CLOSED' ? 'opacity-75' : ''}`}
                 >
-                  {/* Top Row: Bank + Principal/Maturity + Pencil Edit */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-extrabold text-slate-900 leading-snug">
-                        {item.bank_name}
+                  {/* Top Row: Bank + Status + Principal/Maturity + Edit */}
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-extrabold text-slate-900 leading-tight truncate">
+                          {item.bank_name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded border text-[8px] font-extrabold leading-tight ${statusBadgeClass(
+                            item.inv_status,
+                            daysLeft
+                          )}`}
+                        >
+                          {normStatus}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[10px] text-slate-400 leading-tight">
                         {item.fd_receipt_no ? `#${item.fd_receipt_no}` : item.inv_id}
                       </div>
-                      <span
-                        className={`inline-block mt-1 px-2 py-0.5 rounded border text-[9px] font-extrabold ${statusBadgeClass(
-                          item.inv_status,
-                          daysLeft
-                        )}`}
-                      >
-                        {normStatus}
-                      </span>
                     </div>
 
-                    <div className="flex items-start gap-2 text-right">
+                    <div className="flex items-center gap-1 text-right shrink-0">
                       <div>
-                        <div className="text-sm font-black text-blue-700 tabular-nums">
+                        <div className="text-xs font-black text-blue-700 tabular-nums leading-tight">
                           {formatINR(item.principal_amount, { marathiDigits: isMarathi })}
                         </div>
-                        <div className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                        <div className="text-[10px] font-bold text-emerald-700 tabular-nums leading-tight">
                           M: {formatINR(item.maturity_amount, { marathiDigits: isMarathi })}
                         </div>
                       </div>
@@ -510,58 +512,49 @@ export default function InvestmentsPage() {
                       <button
                         type="button"
                         onClick={() => openEditModal(item)}
-                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                        className="p-1 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
                         title="Edit"
                       >
-                        <Pencil className="w-4 h-4" />
+                        <Pencil className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {/* Inner Box: Holder, Nominee, Rate/Tenure, Note */}
-                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 p-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="font-bold text-slate-800 flex items-center gap-1.5 truncate">
-                        <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  {/* Compact Inner Row: Holder + Rate/Tenure + Optional Note */}
+                  <div className="rounded-lg bg-slate-50/90 border border-slate-200/70 px-2 py-1 space-y-0.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="font-bold text-slate-800 flex items-center gap-1 truncate">
+                        <User className="w-3 h-3 text-blue-600 shrink-0" />
                         <span className="truncate">{item.name_on_fd}</span>
+                        {item.nominies_on_fd && (
+                          <span className="text-[10px] font-normal text-slate-500 truncate">
+                            • N: {item.nominies_on_fd}
+                          </span>
+                        )}
                       </div>
-                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700 shrink-0">
+                      <span className="px-1.5 py-0.2 rounded bg-white border border-slate-200 text-[9px] font-bold text-slate-700 shrink-0">
                         {item.interest_rate || 0}%{tenure ? ` | ${tenure}` : ''}
                       </span>
                     </div>
 
-                    {item.nominies_on_fd && (
-                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>N: {item.nominies_on_fd}</span>
-                      </div>
-                    )}
-
                     {item.inv_note && (
-                      <div className="text-[11px] text-slate-600 flex items-start gap-1.5 pt-0.5">
-                        <MessageSquareText className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                        <span>{item.inv_note}</span>
+                      <div className="text-[10px] text-slate-600 flex items-center gap-1 truncate">
+                        <MessageSquareText className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">{item.inv_note}</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Bottom Row: Countdown + Maturity Date + Audit */}
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 pt-0.5">
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{formatCountdownLabel(item.maturity_date, item.inv_status, isMarathi)}</span>
+                  {/* Footer Row: Countdown + Maturity Date */}
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-600 leading-none pt-0.5">
+                    <span className="inline-flex items-center gap-1 font-semibold truncate">
+                      <CalendarClock className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span className="truncate">
+                        {formatCountdownLabel(item.maturity_date, item.inv_status, isMarathi)}
+                      </span>
                     </span>
-                    <span className="font-bold text-slate-800">
+                    <span className="font-bold text-slate-800 shrink-0">
                       {formatShortDate(item.maturity_date)}
-                    </span>
-                  </div>
-
-                  <div className="text-[10px] text-slate-400 flex flex-wrap gap-x-3 border-t border-slate-100 pt-1.5">
-                    <span>
-                      {isMarathi ? 'तयार:' : 'By:'} {item.created_by || '-'}
-                    </span>
-                    <span>
-                      {isMarathi ? 'अपडेट:' : 'Upd:'} {item.updated_by || '-'}
                     </span>
                   </div>
                 </div>

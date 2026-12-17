@@ -168,39 +168,39 @@ export default function CashbookPage() {
   }
 
   return (
-    <div className="space-y-3">
-      {/* Header + Filters + PDF */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <BookOpen className="w-4 h-4" />
+    <div className="space-y-2 sm:space-y-2.5">
+      {/* Compact Header + Filters + PDF */}
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-2 text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
-            <div>
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900">
+            <div className="min-w-0">
+              <h1 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">
                 {t('cashbook')} • {eventLabel} ({fmtPlain(selectedYear)})
               </h1>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                {isMarathi ? 'आरंभ शिल्लक:' : 'Opening:'} {fmtAmt(ledger.effectiveOpening)} •{' '}
-                {isMarathi ? 'अंतिम शिल्लक:' : 'Closing:'} {fmtAmt(ledger.closingBalance)}
+              <p className="text-[10px] sm:text-[11px] text-slate-500 tabular-nums truncate">
+                {isMarathi ? 'आरंभ:' : 'Open:'} {fmtAmt(ledger.effectiveOpening)} •{' '}
+                {isMarathi ? 'अंतिम:' : 'Close:'} {fmtAmt(ledger.closingBalance)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setShowReportPreview((v) => !v)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] sm:text-xs font-bold whitespace-nowrap cursor-pointer"
             >
-              {showReportPreview ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>{isMarathi ? 'अहवाल प्रिव्ह्यू' : 'Report Sheet'}</span>
+              {showReportPreview ? <EyeOff className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
+              <span>{isMarathi ? 'प्रिव्ह्यू' : 'Preview'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIncludeDetailsInPrint((d) => !d)}
-              className={`px-2.5 py-1.5 rounded-xl font-bold border cursor-pointer ${
+              className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[10px] sm:text-xs font-bold border whitespace-nowrap cursor-pointer ${
                 includeDetailsInPrint
                   ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
                   : 'bg-white border-slate-200 text-slate-600'
@@ -208,30 +208,30 @@ export default function CashbookPage() {
             >
               {includeDetailsInPrint
                 ? isMarathi ? 'सविस्तर' : 'Detailed'
-                : isMarathi ? 'फक्त गोषवारा' : 'Summary Only'}
+                : isMarathi ? 'गोषवारा' : 'Summary'}
             </button>
 
             <button
               type="button"
               onClick={handlePrintPdf}
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>PDF</span>
             </button>
           </div>
         </div>
 
         {/* Year & Festival / Event Filter Row */}
-        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+        <div className="grid grid-cols-2 gap-1.5 sm:gap-2 pt-1.5 border-t border-slate-100">
           <div>
-            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+            <label className="block text-[9px] sm:text-[10px] font-bold text-slate-500 mb-0.5">
               {isMarathi ? 'वर्ष (Year)' : 'Year'}
             </label>
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 cursor-pointer"
+              className="w-full px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 text-[11px] sm:text-xs cursor-pointer"
             >
               {availableYears.map((yr) => (
                 <option key={yr} value={yr}>
@@ -242,13 +242,13 @@ export default function CashbookPage() {
           </div>
 
           <div>
-            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+            <label className="block text-[9px] sm:text-[10px] font-bold text-slate-500 mb-0.5">
               {isMarathi ? 'सण / उत्सव फिल्टर' : 'Festival / Event'}
             </label>
             <select
               value={eventKey}
               onChange={(e) => setEventKey(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 cursor-pointer"
+              className="w-full px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 text-[11px] sm:text-xs cursor-pointer"
             >
               {CASHBOOK_EVENTS.map((ev) => (
                 <option key={ev.value} value={ev.value}>
@@ -260,47 +260,47 @@ export default function CashbookPage() {
         </div>
       </div>
 
-      {/* 3 Ledger Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <div className="bg-white rounded-xl border border-emerald-200 px-3 py-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-extrabold text-emerald-700">
+      {/* 3 Compact Summary Cards: Horizontal scroll without scrollbar on Mobile, 3-col Grid on Desktop */}
+      <div className="flex sm:grid sm:grid-cols-3 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
+        <div className="snap-start shrink-0 sm:shrink min-w-[148px] sm:min-w-0 bg-white rounded-xl border border-emerald-200 px-2.5 py-1.5 sm:px-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] sm:text-[11px] font-extrabold text-emerald-700 truncate">
               {isMarathi ? 'जमा (In)' : 'Income (In)'}
             </span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(ledger.totalIn)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            Cash:{fmtAmt(ledger.cashIn)} | Online:{fmtAmt(ledger.onlineIn)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            C:{fmtAmt(ledger.cashIn)} | O:{fmtAmt(ledger.onlineIn)}
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-rose-200 px-3 py-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-extrabold text-rose-700">
+        <div className="snap-start shrink-0 sm:shrink min-w-[148px] sm:min-w-0 bg-white rounded-xl border border-rose-200 px-2.5 py-1.5 sm:px-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] sm:text-[11px] font-extrabold text-rose-700 truncate">
               {isMarathi ? 'खर्च (Out)' : 'Expense (Out)'}
             </span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(ledger.totalOut)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            Cash:{fmtAmt(ledger.cashOut)} | Online:{fmtAmt(ledger.onlineOut)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            C:{fmtAmt(ledger.cashOut)} | O:{fmtAmt(ledger.onlineOut)}
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-indigo-200 px-3 py-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-extrabold text-indigo-700">
-              {isMarathi ? 'शिल्लक (Closing)' : 'Closing Balance'}
+        <div className="snap-start shrink-0 sm:shrink min-w-[148px] sm:min-w-0 bg-white rounded-xl border border-indigo-200 px-2.5 py-1.5 sm:px-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] sm:text-[11px] font-extrabold text-indigo-700 truncate">
+              {isMarathi ? 'शिल्लक' : 'Closing'}
             </span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(ledger.closingBalance)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            {isMarathi ? 'निव्वळ फरक:' : 'Net:'} {fmtAmt(ledger.netDiff)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            {isMarathi ? 'फरक:' : 'Net:'} {fmtAmt(ledger.netDiff)}
           </div>
         </div>
       </div>
@@ -322,10 +322,10 @@ export default function CashbookPage() {
           {t('loading')}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 text-xs">
           {/* Left: जमा बाजू */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-3 sm:p-3.5 space-y-1.5 sm:space-y-2">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 sm:pb-2">
               <span className="font-extrabold text-emerald-800">
                 {isMarathi ? 'जमा बाजू (Receipts)' : 'Receipts (Credit)'}
               </span>
@@ -343,7 +343,7 @@ export default function CashbookPage() {
                     key={g.category}
                     type="button"
                     onClick={() => openCategoryModal(g, 'Income')}
-                    className="w-full py-2.5 px-2 hover:bg-emerald-50/50 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                    className="w-full py-2 px-1.5 sm:py-2.5 sm:px-2 hover:bg-emerald-50/50 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="font-extrabold text-slate-900 truncate">
@@ -356,7 +356,7 @@ export default function CashbookPage() {
                           : 'entries • tap for details'}
                       </div>
                     </div>
-                    <span className="font-black text-emerald-700 tabular-nums text-sm shrink-0">
+                    <span className="font-black text-emerald-700 tabular-nums text-xs sm:text-sm shrink-0">
                       {fmtAmt(g.total)}
                     </span>
                   </button>
@@ -366,8 +366,8 @@ export default function CashbookPage() {
           </div>
 
           {/* Right: खर्च बाजू */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-3 sm:p-3.5 space-y-1.5 sm:space-y-2">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 sm:pb-2">
               <span className="font-extrabold text-rose-800">
                 {isMarathi ? 'खर्च बाजू (Payments)' : 'Payments (Debit)'}
               </span>
@@ -385,7 +385,7 @@ export default function CashbookPage() {
                     key={g.category}
                     type="button"
                     onClick={() => openCategoryModal(g, 'Expense')}
-                    className="w-full py-2.5 px-2 hover:bg-rose-50/50 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                    className="w-full py-2 px-1.5 sm:py-2.5 sm:px-2 hover:bg-rose-50/50 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="font-extrabold text-slate-900 truncate">
@@ -398,7 +398,7 @@ export default function CashbookPage() {
                           : 'entries • tap for details'}
                       </div>
                     </div>
-                    <span className="font-black text-rose-700 tabular-nums text-sm shrink-0">
+                    <span className="font-black text-rose-700 tabular-nums text-xs sm:text-sm shrink-0">
                       {fmtAmt(g.total)}
                     </span>
                   </button>

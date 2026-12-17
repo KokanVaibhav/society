@@ -1,6 +1,12 @@
 // src/components/investments/InvestmentFormModal.jsx
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import {
+  Building2,
+  CalendarRange,
+  IndianRupee,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { generateNextInvId, normalizeStatus } from '../../utils/investmentHelpers';
 
 const INV_TYPES = ['FD', 'RD', 'MIS', 'Bond', 'Mutual Fund', 'Other'];
@@ -134,7 +140,7 @@ export default function InvestmentFormModal({
       inv_status: normalizeStatus(invStatus),
       reminder_days: parseReminderInput(reminderDaysText),
       name_on_fd: nameOnFd.trim(),
-      nominies_on_fd: nominiesOnFd.trim() || null,
+      nominiesOnFd: nominiesOnFd.trim() || null,
       inv_note: invNote.trim() || null,
       updated_by: actorName,
       updated_at: nowIso,
@@ -163,273 +169,292 @@ export default function InvestmentFormModal({
     }
   };
 
+  const labelCls = 'block text-[11px] font-bold text-slate-600 mb-0.5';
+  const inputCls =
+    'w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500';
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden my-auto">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4">
+      <div className="w-full max-w-2xl bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-5 sm:py-3 border-b border-slate-100 bg-slate-50/60">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
               {isEditing
                 ? isMarathi
-                  ? 'गुंतवणूक अद्यतनित करा (Edit)'
+                  ? 'गुंतवणूक अद्यतनित करा'
                   : 'Edit Investment'
                 : isMarathi
                 ? 'नवीन गुंतवणूक जोडा'
-                : 'Add New Investment'}
+                : 'Add Investment'}
             </h2>
-            <p className="text-xs text-slate-500">
-              {isMarathi
-                ? `नोंद / बदल करणारे: ${actorName}`
-                : `Recorded / Updated by: ${actorName}`}
+            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+              {isMarathi ? `कर्ता: ${actorName}` : `By: ${actorName}`}
+              {isEditing && record?.updated_by ? ` • ${isMarathi ? 'बदल:' : 'Upd:'} ${record.updated_by}` : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-2.5 sm:p-4 space-y-2 sm:space-y-2.5">
           {errorMsg && (
-            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+            <div className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
               {errorMsg}
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'गुंतवणूक क्र. (Inv ID)' : 'Investment ID'}
-              </label>
-              <input
-                type="text"
-                value={invId}
-                onChange={(e) => setInvId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
+          {/* Section 1: Bank & Plan Details */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-2 sm:p-2.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-indigo-700">
+              <Building2 className="w-3.5 h-3.5" />
+              <span>{isMarathi ? '१. बँक व ठेव तपशील' : '1. Bank & Plan Details'}</span>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'प्रकार (Inv Type)' : 'Type'}
-              </label>
-              <select
-                value={invType}
-                onChange={(e) => setInvType(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
-              >
-                {INV_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className={labelCls}>{isMarathi ? 'Inv क्र.' : 'Inv ID'}</label>
+                <input
+                  type="text"
+                  value={invId}
+                  onChange={(e) => setInvId(e.target.value)}
+                  className={inputCls}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>{isMarathi ? 'प्रकार' : 'Type'}</label>
+                <select
+                  value={invType}
+                  onChange={(e) => setInvType(e.target.value)}
+                  className={inputCls}
+                >
+                  {INV_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className={labelCls}>{isMarathi ? 'स्थिती' : 'Status'}</label>
+                <select
+                  value={invStatus}
+                  onChange={(e) => setInvStatus(e.target.value)}
+                  className={inputCls}
+                >
+                  {STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'स्थिती (Status)' : 'Status'}
-              </label>
-              <select
-                value={invStatus}
-                onChange={(e) => setInvStatus(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
-              >
-                {STATUS_OPTIONS.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'बँक / संस्था *' : 'Bank / Institution *'}
+                </label>
+                <input
+                  type="text"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  placeholder="Saraswat Bank / Post Office"
+                  className={inputCls}
+                  required
+                />
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'बँक / संस्था *' : 'Bank / Institution *'}
-              </label>
-              <input
-                type="text"
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
-                placeholder="Saraswat Bank / Post Office"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'पावती / खाते क्र. (FD Receipt No)' : 'Receipt / Account No'}
-              </label>
-              <input
-                type="text"
-                value={fdReceiptNo}
-                onChange={(e) => setFdReceiptNo(e.target.value)}
-                placeholder="FD-12345"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'मुद्दल (Principal ₹) *' : 'Principal (₹) *'}
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={principalAmount}
-                onChange={(e) => setPrincipalAmount(e.target.value)}
-                placeholder="100000"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'परतावा (Maturity ₹)' : 'Maturity Amount (₹)'}
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={maturityAmount}
-                onChange={(e) => setMaturityAmount(e.target.value)}
-                placeholder="114000"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'व्याजदर (%)' : 'Interest Rate (%)'}
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={interestRate}
-                onChange={(e) => setInterestRate(e.target.value)}
-                placeholder="7.25"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'पावती / खाते क्र.' : 'Receipt / Account No'}
+                </label>
+                <input
+                  type="text"
+                  value={fdReceiptNo}
+                  onChange={(e) => setFdReceiptNo(e.target.value)}
+                  placeholder="FD-12345"
+                  className={inputCls}
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'ठेव तारीख (Start Date) *' : 'Start Date *'}
-              </label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'देय तारीख (Maturity Date) *' : 'Maturity Date *'}
-              </label>
-              <input
-                type="date"
-                value={maturityDate}
-                onChange={(e) => setMaturityDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'रिमाइंडर दिवस' : 'Reminder Days'}
-              </label>
-              <input
-                type="text"
-                value={reminderDaysText}
-                onChange={(e) => setReminderDaysText(e.target.value)}
-                placeholder="15, 7, 1"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'गुंतवणूकदार (Name on FD) *' : 'Holder Name *'}
-              </label>
-              <input
-                type="text"
-                value={nameOnFd}
-                onChange={(e) => setNameOnFd(e.target.value)}
-                placeholder="Sunil Patil / Prashant Kadam"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'वारसदार (Nominees)' : 'Nominees'}
-              </label>
-              <input
-                type="text"
-                value={nominiesOnFd}
-                onChange={(e) => setNominiesOnFd(e.target.value)}
-                placeholder="Nominee name"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {isMarathi ? 'नोंद (Note)' : 'Note'}
-            </label>
-            <textarea
-              rows={2}
-              value={invNote}
-              onChange={(e) => setInvNote(e.target.value)}
-              placeholder={isMarathi ? 'शाखा, व्याज भरणा तपशील इ.' : 'Branch, interest payout details, etc.'}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-
-          {isEditing && (
-            <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-[11px] text-slate-600 flex flex-wrap gap-x-6 gap-y-1">
-              <span>
-                <strong>{isMarathi ? 'तयार केले (Created By):' : 'Created By:'}</strong>{' '}
-                {record.created_by || '-'}
-              </span>
-              <span>
-                <strong>{isMarathi ? 'शेवटचा बदल (Updated By):' : 'Updated By:'}</strong>{' '}
-                {record.updated_by || '-'}
+          {/* Section 2: Amounts, Interest, Reminder & Dates */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-2 sm:p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-700">
+                <IndianRupee className="w-3.5 h-3.5" />
+                <span>{isMarathi ? '२. रक्कम, व्याज व मुदत' : '2. Amounts, Rate & Dates'}</span>
+              </div>
+              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-slate-400">
+                <CalendarRange className="w-3 h-3" />
+                {isMarathi ? 'ठेव व देय तारीख' : 'Start & Maturity'}
               </span>
             </div>
-          )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            {/* Principal & Maturity side-by-side on mobile too */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'मुद्दल (₹) *' : 'Principal (₹) *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={principalAmount}
+                  onChange={(e) => setPrincipalAmount(e.target.value)}
+                  placeholder="100000"
+                  className={inputCls}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'परतावा (₹)' : 'Maturity (₹)'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={maturityAmount}
+                  onChange={(e) => setMaturityAmount(e.target.value)}
+                  placeholder="114000"
+                  className={inputCls}
+                />
+              </div>
+
+              {/* Interest Rate & Reminder Days side-by-side */}
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'व्याजदर (%)' : 'Rate (%)'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={interestRate}
+                  onChange={(e) => setInterestRate(e.target.value)}
+                  placeholder="7.25"
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'रिमाइंडर दिवस' : 'Reminder Days'}
+                </label>
+                <input
+                  type="text"
+                  value={reminderDaysText}
+                  onChange={(e) => setReminderDaysText(e.target.value)}
+                  placeholder="15, 7, 1"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            {/* Start Date & Maturity Date side-by-side on mobile & desktop */}
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'ठेव तारीख *' : 'Start Date *'}
+                </label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className={inputCls}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'देय तारीख *' : 'Maturity Date *'}
+                </label>
+                <input
+                  type="date"
+                  value={maturityDate}
+                  onChange={(e) => setMaturityDate(e.target.value)}
+                  className={inputCls}
+                  required
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 3: Holder, Nominee & Note */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-2 sm:p-2.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-blue-700">
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>{isMarathi ? '३. गुंतवणूकदार व नोंद' : '3. Holder & Note'}</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'गुंतवणूकदार *' : 'Holder Name *'}
+                </label>
+                <input
+                  type="text"
+                  value={nameOnFd}
+                  onChange={(e) => setNameOnFd(e.target.value)}
+                  placeholder="Sunil Patil / Prashant Kadam"
+                  className={inputCls}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelCls}>
+                  {isMarathi ? 'वारसदार' : 'Nominees'}
+                </label>
+                <input
+                  type="text"
+                  value={nominiesOnFd}
+                  onChange={(e) => setNominiesOnFd(e.target.value)}
+                  placeholder="Nominee name"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>{isMarathi ? 'नोंद' : 'Note'}</label>
+              <input
+                type="text"
+                value={invNote}
+                onChange={(e) => setInvNote(e.target.value)}
+                placeholder={
+                  isMarathi ? 'शाखा, व्याज भरणा तपशील इ.' : 'Branch, interest payout details, etc.'
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          {/* Footer Buttons */}
+          <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               {isMarathi ? 'रद्द करा' : 'Cancel'}
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+              className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-extrabold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
             >
               {saving
                 ? isMarathi

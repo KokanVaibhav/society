@@ -12,6 +12,22 @@ function readFileAsDataUrl(file) {
   });
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    if (!blob) {
+      reject(new Error('No blob available for base64 conversion'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      resolve(raw.includes(',') ? raw.split(',')[1] : raw);
+    };
+    reader.onerror = () => reject(new Error('Failed to convert blob to base64'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function loadImage(dataUrl) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -69,7 +85,17 @@ export async function compressAgreementImage(
  * Builds naming format matching Drive records:
  * Agreement_<Year>_Flat-<FlatNo>_ID-<RecordCode>.pdf
  */
-export function buildAgreementPdfName({ year, flatNo, recordCode }) {
+export function buildAgreementPdfName({
+  year,
+  flatNo,
+  recordCode,
+  prefix = 'Agreement',
+}) {
+  const cleanPrefix =
+    String(prefix || 'Agreement')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '') || 'Agreement';
+
   const cleanYear =
     String(year || new Date().getFullYear())
       .split(',')[0]
@@ -86,7 +112,7 @@ export function buildAgreementPdfName({ year, flatNo, recordCode }) {
     .replace(/\s+/g, '-')
     .replace(/[^a-zA-Z0-9_-]/g, '');
 
-  return `Agreement_${cleanYear}_Flat-${cleanFlat}_ID-${cleanCode}.pdf`;
+  return `${cleanPrefix}_${cleanYear}_Flat-${cleanFlat}_ID-${cleanCode}.pdf`;
 }
 
 async function renderImagesToPdfBlob(imageFiles, { maxWidth, quality }) {
@@ -132,6 +158,7 @@ export async function buildAgreementPdfFromInputs({
   year,
   flatNo,
   recordCode,
+  prefix = 'Agreement',
   maxBytes = MAX_AGREEMENT_BYTES,
 }) {
   const list = Array.from(files || []);
@@ -148,7 +175,7 @@ export async function buildAgreementPdfFromInputs({
     throw new Error('No document or page photos selected');
   }
 
-  const fileName = buildAgreementPdfName({ year, flatNo, recordCode });
+  const fileName = buildAgreementPdfName({ year, flatNo, recordCode, prefix });
 
   // Direct PDF upload: enforce strict 2 MB limit
   if (list.length === 1 && list[0].type === 'application/pdf') {
@@ -219,11 +246,13 @@ export async function buildAgreementPdfFromInputs({
     );
   }
 
+  const base64 = await blobToBase64(finalBlob);
+
   return {
     fileName,
     mimeType: 'application/pdf',
     blob: finalBlob,
-    base64: '',
+    base64,
     sizeBytes: finalBlob.size,
     pageCount: imageFiles.length,
     sourceType: 'images_to_pdf',

@@ -10,14 +10,18 @@ import DashboardHome from './pages/public/DashboardHome';
 import MyDuesPage from './pages/public/MyDuesPage';
 import ProfilePage from './pages/public/ProfilePage';
 import TenantHistoryPage from './pages/public/TenantHistoryPage';
+import HelpdeskPage from './pages/public/HelpdeskPage';
 import AccountsPage from './pages/admin/AccountsPage';
+import PendingDuesPage from './pages/admin/PendingDuesPage';
 import MembersManagementPage from './pages/admin/MembersManagementPage';
 import RolePermissionsPage from './pages/admin/RolePermissionsPage';
 import CashbookPage from './pages/admin/CashbookPage';
 import RentAndNocPage from './pages/admin/RentAndNocPage';
 import InvestmentsPage from './pages/admin/InvestmentsPage';
 import NoticesPage from './pages/admin/NoticesPage';
+import EmailTemplateEditor from './components/settings/EmailTemplateEditor';
 import PwaInstallBanner from './components/common/PwaInstallBanner';
+import DirectoryPage from './pages/public/DirectoryPage';
 
 function ComingSoon({ titleKey }) {
   const { isMarathi, t } = useLanguage();
@@ -80,7 +84,7 @@ function AppRoutes() {
           path="helpdesk"
           element={
             <ProtectedRoute module="helpdesk">
-              <ComingSoon titleKey="helpdesk" />
+              <HelpdeskPage />
             </ProtectedRoute>
           }
         />
@@ -88,7 +92,7 @@ function AppRoutes() {
           path="directory"
           element={
             <ProtectedRoute module="directory">
-              <ComingSoon titleKey="directory" />
+                    <DirectoryPage />
             </ProtectedRoute>
           }
         />
@@ -120,7 +124,7 @@ function AppRoutes() {
           path="admin/pending-dues"
           element={
             <ProtectedRoute module="pending_dues">
-              <ComingSoon titleKey="pendingDues" />
+              <PendingDuesPage />
             </ProtectedRoute>
           }
         />
@@ -185,6 +189,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute module="members_mgmt">
               <MembersManagementPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/email-templates"
+          element={
+            <ProtectedRoute module="settings">
+              <EmailTemplateEditor />
             </ProtectedRoute>
           }
         />

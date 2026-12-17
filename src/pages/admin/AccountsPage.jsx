@@ -312,60 +312,64 @@ export default function AccountsPage() {
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
 
   return (
-    <div className="space-y-2.5">
-      {/* Header + Actions */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 px-3.5 py-2 flex items-center justify-between gap-2 shadow-2xs">
-        <div className="flex items-center gap-2 min-w-0">
+    <div className="space-y-2 sm:space-y-2.5">
+      {/* Compact Header + Actions */}
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2 shadow-2xs">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <BookOpenCheck className="w-4 h-4 text-indigo-600 shrink-0" />
-          <h1 className="text-base font-extrabold text-slate-900 truncate">Accounts</h1>
-          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-extrabold tabular-nums shrink-0">
+          <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+            {isMarathi ? 'हिशोब (Accounts)' : 'Accounts'}
+          </h1>
+          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-extrabold tabular-nums shrink-0">
             {fmtNum(filteredEntries.length)}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setBulkModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
           >
-            <Layers className="w-3.5 h-3.5" />
+            <Layers className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             <span>{isMarathi ? 'Bulk 88' : 'Bulk 88'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleOpenCreate}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             <span>{isMarathi ? 'नवीन' : 'Add'}</span>
           </button>
         </div>
       </div>
 
-      {/* 3 Compact Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      {/* Summary Cards: Horizontal scroll without scrollbar on Mobile, 3-col Grid on Desktop */}
+      <div className="flex sm:grid sm:grid-cols-3 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
         <button
           type="button"
           onClick={() => {
             setTypeFilter((prev) => (prev === 'Income' ? 'ALL' : 'Income'));
             setStatusFilter('ALL');
           }}
-          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+          className={`snap-start shrink-0 sm:shrink w-[162px] sm:w-auto text-left px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl sm:rounded-2xl border transition cursor-pointer ${
             typeFilter === 'Income'
               ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300'
               : 'bg-white border-slate-200 hover:border-emerald-300'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-emerald-700">Income</span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-extrabold text-emerald-700 truncate">
+              {isMarathi ? 'जमा' : 'Income'}
+            </span>
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(summary.incomeTotal)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            Cash: {fmtAmt(summary.incomeCash)} | Online: {fmtAmt(summary.incomeOnline)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            C: {fmtAmt(summary.incomeCash)} | O: {fmtAmt(summary.incomeOnline)}
           </div>
         </button>
 
@@ -375,20 +379,22 @@ export default function AccountsPage() {
             setTypeFilter((prev) => (prev === 'Expense' ? 'ALL' : 'Expense'));
             setStatusFilter('ALL');
           }}
-          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+          className={`snap-start shrink-0 sm:shrink w-[162px] sm:w-auto text-left px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl sm:rounded-2xl border transition cursor-pointer ${
             typeFilter === 'Expense'
               ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-300'
               : 'bg-white border-slate-200 hover:border-rose-300'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-rose-700">Expenses</span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-extrabold text-rose-700 truncate">
+              {isMarathi ? 'खर्च' : 'Expenses'}
+            </span>
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(summary.expenseTotal)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            Cash: {fmtAmt(summary.expenseCash)} | Online: {fmtAmt(summary.expenseOnline)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            C: {fmtAmt(summary.expenseCash)} | O: {fmtAmt(summary.expenseOnline)}
           </div>
         </button>
 
@@ -399,28 +405,30 @@ export default function AccountsPage() {
               prev === 'Requested' ? 'Pending' : prev === 'Pending' ? 'ALL' : 'Requested'
             )
           }
-          className={`text-left px-3 py-2 rounded-2xl border transition cursor-pointer ${
+          className={`snap-start shrink-0 sm:shrink w-[162px] sm:w-auto text-left px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl sm:rounded-2xl border transition cursor-pointer ${
             statusFilter === 'Pending' || statusFilter === 'Requested'
               ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300'
               : 'bg-white border-slate-200 hover:border-amber-300'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-amber-800">Pending</span>
-            <span className="text-sm font-black text-slate-900 tabular-nums">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-extrabold text-amber-800 truncate">
+              {isMarathi ? 'बाकी' : 'Pending'}
+            </span>
+            <span className="text-xs sm:text-sm font-black text-slate-900 tabular-nums whitespace-nowrap">
               {fmtAmt(summary.pendingTotal)}
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            Cash: {fmtAmt(summary.pendingCash)} | Online: {fmtAmt(summary.pendingOnline)}
+          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
+            C: {fmtAmt(summary.pendingCash)} | O: {fmtAmt(summary.pendingOnline)}
           </div>
         </button>
       </div>
 
       {/* Filter Strip */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 text-xs">
         <div className="relative col-span-2 sm:col-span-3 lg:col-span-2">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
             type="text"
             value={search}
@@ -430,14 +438,14 @@ export default function AccountsPage() {
                 ? 'कॅटेगरी, रूम, पावती, मोड किंवा तपशील शोधा...'
                 : 'Search category, room, invoice, mode, details...'
             }
-            className="w-full pl-8 pr-2.5 py-1 rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full pl-8 pr-2.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
         <select
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+          className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
         >
           <option value="ALL">{isMarathi ? 'सर्व कॅटेगरी' : 'All Categories'}</option>
           {allFilterCategories.map((cat) => (
@@ -450,7 +458,7 @@ export default function AccountsPage() {
         <select
           value={modeBucket}
           onChange={(e) => setModeBucket(e.target.value)}
-          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+          className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
         >
           <option value="ALL">{isMarathi ? 'Cash / Online' : 'Cash & Online'}</option>
           <option value="CASH">Cash</option>
@@ -460,7 +468,7 @@ export default function AccountsPage() {
         <select
           value={typeFilter}
           onChange={(e) => setTypeFilter(e.target.value)}
-          className="px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+          className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
         >
           <option value="ALL">{isMarathi ? 'जमा / खर्च' : 'In / Out'}</option>
           <option value="Income">Income</option>
@@ -471,7 +479,7 @@ export default function AccountsPage() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="flex-1 px-1.5 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+            className="flex-1 px-1.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
           >
             <option value="ALL">{isMarathi ? 'स्टेटस' : 'Status'}</option>
             <option value="Requested">Requested</option>
@@ -482,7 +490,7 @@ export default function AccountsPage() {
           <select
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value)}
-            className="flex-1 px-1.5 py-1 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+            className="flex-1 px-1.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
           >
             <option value="ALL">{isMarathi ? 'वर्ष' : 'Year'}</option>
             {availableYears.map((yr) => (
@@ -494,14 +502,14 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* Entries List: Slim single-row on Desktop (md:), clean card on Mobile */}
-      <div className="space-y-2 md:space-y-1.5">
+      {/* Entries List: Compact single-row on Desktop (md:), clean card on Mobile */}
+      <div className="space-y-2 md:space-y-1">
         {loading ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
             {isMarathi ? 'लोड होत आहे...' : 'Loading...'}
           </div>
         ) : paginatedEntries.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
             {isMarathi ? 'कोणत्याही नोंदी आढळल्या नाहीत.' : 'No entries found.'}
           </div>
         ) : (
@@ -514,10 +522,10 @@ export default function AccountsPage() {
             return (
               <div
                 key={row.id}
-                className="bg-white rounded-2xl md:rounded-xl border border-slate-200/90 px-3.5 py-2.5 md:px-3 md:py-2 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-3 text-xs shadow-2xs"
+                className="bg-white rounded-xl border border-slate-200/90 px-3 py-2 md:px-3 md:py-1.5 flex flex-col md:flex-row md:items-center justify-between gap-1.5 md:gap-3 text-xs shadow-2xs"
               >
                 {/* Left side: Badge + Category + Room + Date + Description/Note */}
-                <div className="min-w-0 flex-1 space-y-1 md:space-y-0.5">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
@@ -538,7 +546,6 @@ export default function AccountsPage() {
                     </span>
                   </div>
 
-                  {/* Description & Note together in one slim line on Desktop */}
                   {(row.description || row.note) && (
                     <div className="text-[11px] text-slate-600 flex flex-col md:flex-row md:items-center gap-0.5 md:gap-3">
                       {row.description && (
@@ -557,10 +564,10 @@ export default function AccountsPage() {
                 </div>
 
                 {/* Right side: Amount + Mode/Status + Buttons */}
-                <div className="flex items-center justify-between md:justify-end gap-2.5 shrink-0 border-t md:border-t-0 pt-2 md:pt-0 border-slate-100">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 border-t md:border-t-0 pt-1.5 md:pt-0 border-slate-100">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     <span
-                      className={`text-sm font-black tabular-nums whitespace-nowrap ${
+                      className={`text-xs sm:text-sm font-black tabular-nums whitespace-nowrap ${
                         isIncome ? 'text-emerald-700' : 'text-rose-700'
                       }`}
                     >
@@ -604,7 +611,7 @@ export default function AccountsPage() {
                       <button
                         type="button"
                         onClick={() => handleMarkPaid(row)}
-                        className="p-1.5 md:p-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                        className="p-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
                         title={isMarathi ? 'Paid करा' : 'Mark Paid'}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -613,7 +620,7 @@ export default function AccountsPage() {
                     <button
                       type="button"
                       onClick={() => handleOpenEdit(row)}
-                      className="p-1.5 md:p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 cursor-pointer"
+                      className="p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 cursor-pointer"
                       title={isMarathi ? 'एडिट' : 'Edit'}
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -621,7 +628,7 @@ export default function AccountsPage() {
                     <button
                       type="button"
                       onClick={() => handleSoftDelete(row)}
-                      className="p-1.5 md:p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                      className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
                       title={isMarathi ? 'डिलीट' : 'Soft Delete'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -636,7 +643,7 @@ export default function AccountsPage() {
 
       {/* Pagination Bar */}
       {filteredEntries.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2 text-xs">
           <span className="text-slate-600 font-semibold">
             {isMarathi
               ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)}`
@@ -648,7 +655,7 @@ export default function AccountsPage() {
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 rounded-lg sm:rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               <span>{isMarathi ? 'मागे' : 'Prev'}</span>
@@ -658,7 +665,7 @@ export default function AccountsPage() {
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 rounded-lg sm:rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <span>{isMarathi ? 'पुढे' : 'Next'}</span>
               <ChevronRight className="w-3.5 h-3.5" />

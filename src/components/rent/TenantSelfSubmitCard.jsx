@@ -5,15 +5,19 @@ import { supabase } from '../../config/supabaseClient';
 import { useLanguage } from '../../context/LanguageContext';
 import { hasMissingRentInfo, normalizeVehicleNumber } from '../../utils/rentHelpers';
 import { buildAgreementPdfFromInputs } from '../../utils/agreementPdfHelper';
-import { uploadAgreementPdfDirect } from '../../utils/directDriveUpload';
+import {
+  DRIVE_FOLDERS,
+  SOCIETY_DRIVE_ROOT_ID,
+  buildDriveSubPath,
+  uploadToGoogleDriveViaScript,
+} from '../../utils/directDriveUpload';
 import { formatShortDate, toMarathiDigits } from '../../utils/formatters';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 
 export default function TenantSelfSubmitCard({
   leases = [],
   actorName = 'Owner',
-  driveAccessToken = '',
-  driveFolderId = import.meta.env.VITE_RENT_DRIVE_FOLDER_ID || 'root',
+  driveFolderId = SOCIETY_DRIVE_ROOT_ID,
   onUpdated,
 }) {
   const { isMarathi } = useLanguage();
@@ -82,6 +86,7 @@ export default function TenantSelfSubmitCard({
         year: leaseYear,
         flatNo: activeLease.flat_no,
         recordCode: leaseRecordCode,
+        prefix: 'Agreement',
       });
       setSelectedFiles(files);
       setPdfPreviewMeta({
@@ -111,36 +116,26 @@ export default function TenantSelfSubmitCard({
         year: leaseYear,
         flatNo: activeLease.flat_no,
         recordCode: leaseRecordCode,
+        prefix: 'Agreement',
       });
 
       hasAgreementDoc = true;
 
-      console.log('[TenantSelfSubmitCard] Prepared PDF before Drive upload:', {
+      const uploaded = await uploadToGoogleDriveViaScript({
+        moduleKey: 'rent',
+        parentFolderId: driveFolderId || SOCIETY_DRIVE_ROOT_ID,
+        subFolderName: buildDriveSubPath(DRIVE_FOLDERS.RENT_AGREEMENT, leaseYear),
+        blob: prepared.blob,
+        base64: prepared.base64,
         fileName: prepared.fileName,
-        sizeBytes: prepared.sizeBytes,
-        hasDriveAccessToken: Boolean(driveAccessToken),
-        driveFolderId,
+        mimeType: prepared.mimeType,
+        makeAnyoneView: false,
       });
 
-      if (driveAccessToken) {
-        const uploaded = await uploadAgreementPdfDirect({
-          accessToken: driveAccessToken,
-          blob: prepared.blob,
-          fileName: prepared.fileName,
-          mimeType: prepared.mimeType,
-          folderId: driveFolderId,
-          folderName: 'Rent_Documents',
-          makePublicLink: false,
-        });
-        if (uploaded?.webViewLink) finalLink = uploaded.webViewLink;
-        if (uploaded?.id) driveFileId = uploaded.id;
-      } else {
-        console.warn(
-          '[TenantSelfSubmitCard] driveAccessToken is empty! File was NOT uploaded to Google Drive; saving filename reference only:',
-          prepared.fileName
-        );
-        if (!finalLink) finalLink = prepared.fileName;
+      if (uploaded?.previewUrl || uploaded?.webViewLink) {
+        finalLink = uploaded.previewUrl || uploaded.webViewLink;
       }
+      if (uploaded?.id) driveFileId = uploaded.id;
     }
 
     return { finalLink, driveFileId, hasAgreementDoc };
@@ -163,7 +158,6 @@ export default function TenantSelfSubmitCard({
     try {
       const { finalLink, driveFileId, hasAgreementDoc } = await resolveAgreementPayload();
 
-      // Note: start_date and end_date are intentionally NOT overwritten by owner
       const updatePayload = {
         rent_person_name: form.rentPersonName.trim(),
         rent_person_mobile: form.rentPersonMobile.trim(),
