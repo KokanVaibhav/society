@@ -1,6 +1,6 @@
-// src/pages/admin/RolePermissionsPage.jsx
+// src/components/settings/RolePermissionsMatrixCard.jsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, Save, RotateCcw, Plus, Lock } from 'lucide-react';
+import { Save, RotateCcw, Plus, Lock } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { ROLES, MODULE_CONFIG } from '../../config/modulePermissions';
 import { useAuth } from '../../context/AuthContext';
@@ -10,8 +10,7 @@ import {
   isSuperadminRole,
   normalizeRoleName,
 } from '../../utils/accessControlHelpers';
-import CashbookAccessCard from '../../components/permissions/CashbookAccessCard';
-import CustomRoleModal from '../../components/permissions/CustomRoleModal';
+import CustomRoleModal from '../permissions/CustomRoleModal';
 import { showError, showSuccess } from '../../utils/alert';
 
 const BASE_ROLE_LIST = Object.values(ROLES);
@@ -36,12 +35,9 @@ const MODULE_LABELS = {
   settings: { en: 'Settings', mr: 'सेटिंग्ज' },
 };
 
-export default function RolePermissionsPage() {
-  const { user, profile, activeRole } = useAuth();
+export default function RolePermissionsMatrixCard({ isSuperadmin }) {
+  const { refreshPermissions } = useAuth();
   const { isMarathi } = useLanguage();
-
-  const isSuperadmin = isSuperadminRole(activeRole) || isSuperadminRole(profile?.global_role);
-  const actorName = profile?.full_name || user?.email || activeRole || 'Superadmin';
 
   const [customRoles, setCustomRoles] = useState([]);
   const [selectedRole, setSelectedRole] = useState(ROLES.ADMIN || BASE_ROLE_LIST[0]);
@@ -59,6 +55,28 @@ export default function RolePermissionsPage() {
     });
     return merged;
   }, [customRoles]);
+
+  const roleLabelsMap = useMemo(() => {
+    const map = {};
+    customRoles.forEach((cr) => {
+      const name = normalizeRoleName(cr.role_name);
+      if (!name) return;
+      map[name.toLowerCase()] = {
+        mr: cr.label_mr || name,
+        en: cr.label_en || name,
+      };
+    });
+    return map;
+  }, [customRoles]);
+
+  const getRoleDisplayLabel = useCallback(
+    (role) => {
+      const custom = roleLabelsMap[String(role || '').toLowerCase()];
+      if (!custom) return role;
+      return isMarathi ? custom.mr : custom.en;
+    },
+    [roleLabelsMap, isMarathi]
+  );
 
   const loadPermissionsAndRoles = useCallback(async () => {
     const [{ data: roleRows }, { data: permRows, error: permErr }] = await Promise.all([
@@ -195,11 +213,15 @@ export default function RolePermissionsPage() {
       return;
     }
 
+    if (typeof refreshPermissions === 'function') {
+      await refreshPermissions();
+    }
+
     showSuccess(
       isMarathi ? 'परवानग्या सेव्ह झाल्या' : 'Permissions Saved',
       isMarathi
-        ? `${selectedRole} साठी परवानग्या अपडेट झाल्या.`
-        : `Updated permissions for ${selectedRole}.`
+        ? `${getRoleDisplayLabel(selectedRole)} साठी परवानग्या अपडेट झाल्या.`
+        : `Updated permissions for ${getRoleDisplayLabel(selectedRole)}.`
     );
   };
 
@@ -207,25 +229,32 @@ export default function RolePermissionsPage() {
 
   return (
     <div className="space-y-3">
-      {/* Header + Custom Role / Reset / Save */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-              {isMarathi ? 'रोल व मॉड्यूल परवानग्या' : 'Role & Module Permissions'}
-            </h1>
-            <p className="text-xs text-slate-500">
-              {isMarathi
-                ? 'View / Edit / Approve परवानग्या व Cashbook कालावधी लॉक एकाच ठिकाणी'
-                : 'Manage View / Edit / Approve permissions & Cashbook window in one place'}
-            </p>
-          </div>
+      {/* Toolbar: Role Pills + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1.5 overflow-x-auto pb-1 flex-1 min-w-0">
+          {allRoles.map((role) => {
+            const active = selectedRole === role;
+            const sup = isSuperadminRole(role);
+            return (
+              <button
+                key={role}
+                type="button"
+                onClick={() => setSelectedRole(role)}
+                className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50/50'
+                }`}
+                title={role}
+              >
+                {sup && <Lock className="w-3 h-3" />}
+                <span>{getRoleDisplayLabel(role)}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {isSuperadmin && (
             <button
               type="button"
@@ -233,7 +262,7 @@ export default function RolePermissionsPage() {
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-extrabold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{isMarathi ? '+ नवीन रोल' : '+ New Role'}</span>
+              <span>{isMarathi ? 'नवीन रोल' : 'New Role'}</span>
             </button>
           )}
 
@@ -263,30 +292,6 @@ export default function RolePermissionsPage() {
         </div>
       </div>
 
-      {/* Role Selector Pills */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {allRoles.map((role) => {
-          const active = selectedRole === role;
-          const sup = isSuperadminRole(role);
-          return (
-            <button
-              key={role}
-              type="button"
-              onClick={() => setSelectedRole(role)}
-              className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
-                active
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50/50'
-              }`}
-            >
-              {sup && <Lock className="w-3 h-3" />}
-              <span>{role}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Superadmin Protected Notice */}
       {isSelectedSuperadmin && (
         <div className="px-3.5 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-bold flex items-center gap-2">
           <Lock className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -371,14 +376,6 @@ export default function RolePermissionsPage() {
         })}
       </div>
 
-      {/* Cashbook Year & From-To Date Lock Card */}
-      <CashbookAccessCard
-        isMarathi={isMarathi}
-        isSuperadmin={isSuperadmin}
-        actorName={actorName}
-      />
-
-      {/* Create Custom Role Modal */}
       <CustomRoleModal
         open={roleModalOpen}
         onClose={() => setRoleModalOpen(false)}

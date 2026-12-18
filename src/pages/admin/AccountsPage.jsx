@@ -15,6 +15,7 @@ import {
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePermission } from '../../hooks/usePermission';
 import { ROLES } from '../../config/modulePermissions';
 import {
   DEFAULT_EXPENSE_CATEGORIES,
@@ -33,12 +34,57 @@ import RequestedApprovalActions from '../../components/accounts/RequestedApprova
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { showError, showSuccess } from '../../utils/alert';
 
+const UPPER_ACRONYMS = new Set([
+  'NOC',
+  'FD',
+  'UPI',
+  'NEFT',
+  'RTGS',
+  'IMPS',
+  'BMC',
+  'BEST',
+  'MHADA',
+  'AGM',
+  'SGM',
+  'GST',
+  'PAN',
+  'AMC',
+]);
+
+function toProperCase(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return clean
+    .split(/(\s+)/)
+    .map((part) => {
+      if (/^\s+$/.test(part)) return part;
+      const upper = part.toUpperCase();
+      if (UPPER_ACRONYMS.has(upper)) return upper;
+      if (/\d/.test(part) && part.includes('-')) return upper;
+      if (/^[a-zA-Z]/.test(part)) {
+        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      }
+      return part;
+    })
+    .join('');
+}
+
+function normalizeInvoiceNo(inv = '') {
+  return String(inv || '').trim().toUpperCase();
+}
+
 export default function AccountsPage() {
   const { user, profile, activeRole } = useAuth();
   const { isMarathi } = useLanguage();
+  const { canEdit, canApprove } = usePermission(activeRole);
 
-  const isSuperadmin = activeRole === ROLES.SUPERADMIN;
+  const normalizedRole = String(activeRole || '').trim().toUpperCase();
+  const isSuperadmin = activeRole === ROLES.SUPERADMIN || normalizedRole === 'SUPERADMIN';
+  const canEditAccounts = isSuperadmin || Boolean(canEdit('accounts'));
+  const canApproveAccounts = isSuperadmin || Boolean(canApprove('accounts'));
+
   const actorName = profile?.full_name || user?.email || activeRole || 'Admin';
+  const actorId = user?.id || null;
 
   const [entries, setEntries] = useState([]);
   const [societyFlats, setSocietyFlats] = useState(SOCIETY_ROOMS_88);
@@ -51,6 +97,7 @@ export default function AccountsPage() {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [yearFilter, setYearFilter] = useState('ALL');
+  const [userFilter, setUserFilter] = useState('ALL');
   const [page, setPage] = useState(1);
 
   // Modals & Custom Categories
@@ -58,6 +105,42 @@ export default function AccountsPage() {
   const [entryFormInitial, setEntryFormInitial] = useState(buildEmptyEntryForm);
   const [customCategories, setCustomCategories] = useState({ Income: [], Expense: [] });
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
+
+  const isOwnerRow = useCallback(
+    (row) => {
+      if (row.created_by_id && actorId) {
+        return String(row.created_by_id) === String(actorId);
+      }
+      if (row.created_by) {
+        return (
+          String(row.created_by).trim().toLowerCase() ===
+          String(actorName).trim().toLowerCase()
+        );
+      }
+      return false;
+    },
+    [actorId, actorName]
+  );
+
+  const canFullEditRow = useCallback(
+    (row) => {
+      if (isSuperadmin) return true;
+      if (!canEditAccounts) return false;
+      return isOwnerRow(row);
+    },
+    [isSuperadmin, canEditAccounts, isOwnerRow]
+  );
+
+  const canMarkPaidRow = useCallback(
+    (row) => {
+      if (isSuperadmin || canApproveAccounts) return true;
+      if (canEditAccounts && isOwnerRow(row)) return true;
+      return false;
+    },
+    [isSuperadmin, canApproveAccounts, canEditAccounts, isOwnerRow]
+  );
+
+  const canDeleteRow = isSuperadmin;
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
@@ -117,6 +200,15 @@ export default function AccountsPage() {
     return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [entries]);
 
+  const availableUsers = useMemo(() => {
+    const usersSet = new Set();
+    entries.forEach((e) => {
+      const creator = String(e.created_by || '').trim();
+      if (creator) usersSet.add(creator);
+    });
+    return Array.from(usersSet).sort((a, b) => a.localeCompare(b));
+  }, [entries]);
+
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entries.filter((item) => {
@@ -124,6 +216,15 @@ export default function AccountsPage() {
       if (categoryFilter !== 'ALL' && String(item.category || '') !== categoryFilter) return false;
       if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
       if (yearFilter !== 'ALL' && String(item.year) !== String(yearFilter)) return false;
+
+      if (userFilter !== 'ALL') {
+        const creator = String(item.created_by || '').trim();
+        if (userFilter === 'UNASSIGNED') {
+          if (creator) return false;
+        } else if (creator !== userFilter) {
+          return false;
+        }
+      }
 
       if (modeBucket === 'CASH' && !isCashMode(item.mode)) return false;
       if (modeBucket === 'ONLINE' && !isOnlineMode(item.mode)) return false;
@@ -137,10 +238,11 @@ export default function AccountsPage() {
         String(item.mode || '').toLowerCase().includes(q) ||
         String(item.status || '').toLowerCase().includes(q) ||
         String(item.description || '').toLowerCase().includes(q) ||
-        String(item.note || '').toLowerCase().includes(q)
+        String(item.note || '').toLowerCase().includes(q) ||
+        String(item.created_by || '').toLowerCase().includes(q)
       );
     });
-  }, [entries, search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter]);
+  }, [entries, search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter, userFilter]);
 
   const summary = useMemo(() => {
     let incomeTotal = 0;
@@ -198,9 +300,10 @@ export default function AccountsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter]);
+  }, [search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter, userFilter]);
 
   const handleOpenCreate = () => {
+    if (!canEditAccounts) return;
     const base = buildEmptyEntryForm();
     setEntryFormInitial({
       ...base,
@@ -210,10 +313,11 @@ export default function AccountsPage() {
   };
 
   const handleOpenEdit = (row) => {
+    if (!canFullEditRow(row)) return;
     const sysYr = getSystemYear();
     setEntryFormInitial({
       id: row.id,
-      invoice_no: row.invoice_no || '',
+      invoice_no: normalizeInvoiceNo(row.invoice_no || ''),
       year: String(row.year || sysYr),
       payment_year: isSuperadmin ? String(row.payment_year || sysYr) : sysYr,
       type: row.type || 'Income',
@@ -237,11 +341,26 @@ export default function AccountsPage() {
   };
 
   const handleMarkPaid = async (row) => {
+    if (!canMarkPaidRow(row)) return;
+
     const res = await Swal.fire({
       title: isMarathi ? 'जमा (Paid) करायचे का?' : 'Mark as Paid?',
       text: isMarathi
-        ? `${row.category} (${formatINR(row.amount, { marathiDigits: true })}) ही नोंद Paid म्हणून अपडेट केली जाईल.`
-        : `Mark ${row.category} (${formatINR(row.amount)}) as Paid?`,
+        ? `${toProperCase(row.category)} (${formatINR(row.amount, { marathiDigits: true })}) ही नोंद Paid म्हणून अपडेट केली जाईल.`
+        : `Mark ${toProperCase(row.category)} (${formatINR(row.amount)}) as Paid?`,
+      input: 'text',
+      inputLabel: isMarathi ? 'बदलाचे कारण (अनिवार्य)' : 'Reason for Paid mark (Required)',
+      inputPlaceholder: isMarathi
+        ? 'उदा. बँक/UPI खात्यात रक्कम जमा झाली'
+        : 'e.g. Received in bank / UPI',
+      inputValidator: (value) => {
+        if (!value || value.trim().length < 5) {
+          return isMarathi
+            ? 'कृपया किमान ५ अक्षरांचे कारण लिहा.'
+            : 'Please enter a reason (min 5 characters).';
+        }
+        return null;
+      },
       icon: 'question',
       showCancelButton: true,
       confirmButtonColor: '#059669',
@@ -251,6 +370,9 @@ export default function AccountsPage() {
     });
 
     if (!res.isConfirmed) return;
+
+    const cleanReason = res.value.trim();
+    const auditReason = `${cleanReason} (Paid marked by ${actorName})`;
 
     const { error } = await supabase
       .from('society_accounts')
@@ -262,6 +384,7 @@ export default function AccountsPage() {
           : Number(getSystemYear()),
         updated_date: new Date().toISOString(),
         updated_by: actorName,
+        last_edit_reason: auditReason,
       })
       .eq('id', row.id);
 
@@ -275,11 +398,26 @@ export default function AccountsPage() {
   };
 
   const handleSoftDelete = async (row) => {
+    if (!canDeleteRow) return;
+
     const res = await Swal.fire({
       title: isMarathi ? 'नोंद डिलीट करायची का?' : 'Soft Delete Entry?',
       text: isMarathi
-        ? `${row.category} ची ही नोंद सॉफ्ट डिलीट होईल.`
-        : `This entry under ${row.category} will be soft-deleted.`,
+        ? `${toProperCase(row.category)} ची ही नोंद सॉफ्ट डिलीट होईल.`
+        : `This entry under ${toProperCase(row.category)} will be soft-deleted.`,
+      input: 'text',
+      inputLabel: isMarathi ? 'डिलीट करण्याचे कारण (अनिवार्य)' : 'Reason for deletion (Required)',
+      inputPlaceholder: isMarathi
+        ? 'उदा. डुप्लिकेट नोंद झाली होती'
+        : 'e.g. Duplicate entry created by mistake',
+      inputValidator: (value) => {
+        if (!value || value.trim().length < 5) {
+          return isMarathi
+            ? 'कृपया किमान ५ अक्षरांचे कारण लिहा.'
+            : 'Please enter a reason (min 5 characters).';
+        }
+        return null;
+      },
       icon: 'warning',
       showCancelButton: true,
       confirmButtonColor: '#e11d48',
@@ -296,6 +434,7 @@ export default function AccountsPage() {
         status: 'Deleted',
         updated_date: new Date().toISOString(),
         updated_by: actorName,
+        last_edit_reason: res.value.trim(),
       })
       .eq('id', row.id);
 
@@ -326,23 +465,27 @@ export default function AccountsPage() {
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setBulkModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
-          >
-            <Layers className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-            <span>{isMarathi ? 'Bulk 88' : 'Bulk 88'}</span>
-          </button>
+          {isSuperadmin && (
+            <button
+              type="button"
+              onClick={() => setBulkModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
+            >
+              <Layers className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>{isMarathi ? 'Bulk 88' : 'Bulk 88'}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={handleOpenCreate}
-            className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
-          >
-            <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-            <span>{isMarathi ? 'नवीन' : 'Add'}</span>
-          </button>
+          {canEditAccounts && (
+            <button
+              type="button"
+              onClick={handleOpenCreate}
+              className="inline-flex items-center gap-1 px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold transition cursor-pointer"
+            >
+              <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>{isMarathi ? 'नवीन' : 'Add'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -426,7 +569,7 @@ export default function AccountsPage() {
       </div>
 
       {/* Filter Strip */}
-      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 text-xs">
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-1.5 sm:gap-2 text-xs">
         <div className="relative col-span-2 sm:col-span-3 lg:col-span-2">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
@@ -435,8 +578,8 @@ export default function AccountsPage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               isMarathi
-                ? 'कॅटेगरी, रूम, पावती, मोड किंवा तपशील शोधा...'
-                : 'Search category, room, invoice, mode, details...'
+                ? 'कॅटेगरी, रूम, पावती, यूजर किंवा तपशील शोधा...'
+                : 'Search category, room, invoice, user, details...'
             }
             className="w-full pl-8 pr-2.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
@@ -450,9 +593,23 @@ export default function AccountsPage() {
           <option value="ALL">{isMarathi ? 'सर्व कॅटेगरी' : 'All Categories'}</option>
           {allFilterCategories.map((cat) => (
             <option key={cat} value={cat}>
-              {cat}
+              {toProperCase(cat)}
             </option>
           ))}
+        </select>
+
+        <select
+          value={userFilter}
+          onChange={(e) => setUserFilter(e.target.value)}
+          className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'सर्व यूजर' : 'All Users'}</option>
+          {availableUsers.map((uName) => (
+            <option key={uName} value={uName}>
+              {uName}
+            </option>
+          ))}
+          <option value="UNASSIGNED">{isMarathi ? 'नोंद नसलेले' : 'Unassigned'}</option>
         </select>
 
         <select
@@ -502,7 +659,7 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* Entries List: Compact single-row on Desktop (md:), clean card on Mobile */}
+      {/* Entries List: Fixed-column alignment on Desktop (md:), clean card on Mobile */}
       <div className="space-y-2 md:space-y-1">
         {loading ? (
           <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
@@ -518,13 +675,16 @@ export default function AccountsPage() {
             const isPending = row.status === 'Pending';
             const isRequested = row.status === 'Requested';
             const cash = isCashMode(row.mode);
+            const allowEdit = canFullEditRow(row);
+            const allowMarkPaid = isPending && canMarkPaidRow(row);
+            const invoiceUpper = normalizeInvoiceNo(row.invoice_no);
 
             return (
               <div
                 key={row.id}
                 className="bg-white rounded-xl border border-slate-200/90 px-3 py-2 md:px-3 md:py-1.5 flex flex-col md:flex-row md:items-center justify-between gap-1.5 md:gap-3 text-xs shadow-2xs"
               >
-                {/* Left side: Badge + Category + Room + Date + Description/Note */}
+                {/* Left side: Badge + Category + Room + Date/Invoice + Description/Note */}
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span
@@ -534,7 +694,9 @@ export default function AccountsPage() {
                     >
                       {row.type}
                     </span>
-                    <span className="font-extrabold text-slate-900">{row.category}</span>
+                    <span className="font-extrabold text-slate-900">
+                      {toProperCase(row.category)}
+                    </span>
                     {row.flat_no && (
                       <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
                         {isMarathi ? 'रूम' : 'Rm'} {fmtNum(row.flat_no)}
@@ -542,32 +704,35 @@ export default function AccountsPage() {
                     )}
                     <span className="text-[10px] text-slate-400 font-semibold">
                       {row.date || '-'}
-                      {row.invoice_no ? ` • ${row.invoice_no}` : ''}
+                      {invoiceUpper ? ` • ${invoiceUpper}` : ''}
+                      {row.created_by ? ` • ${row.created_by}` : ''}
                     </span>
                   </div>
 
                   {(row.description || row.note) && (
                     <div className="text-[11px] text-slate-600 flex flex-col md:flex-row md:items-center gap-0.5 md:gap-3">
                       {row.description && (
-                        <span className="text-slate-700 md:truncate">{row.description}</span>
+                        <span className="text-slate-700 md:truncate">
+                          {toProperCase(row.description)}
+                        </span>
                       )}
                       {row.note && (
                         <span className="text-slate-500 md:truncate">
                           <strong className="font-bold text-slate-600">
                             {isMarathi ? 'टीप:' : 'Note:'}
                           </strong>{' '}
-                          {row.note}
+                          {toProperCase(row.note)}
                         </span>
                       )}
                     </div>
                   )}
                 </div>
 
-                {/* Right side: Amount + Mode/Status + Buttons */}
+                {/* Right side: Fixed-width columns on Desktop so Amounts & Badges align vertically */}
                 <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 border-t md:border-t-0 pt-1.5 md:pt-0 border-slate-100">
                   <div className="flex items-center gap-1.5 sm:gap-2">
                     <span
-                      className={`text-xs sm:text-sm font-black tabular-nums whitespace-nowrap ${
+                      className={`text-xs sm:text-sm font-black tabular-nums whitespace-nowrap md:w-[100px] md:text-right ${
                         isIncome ? 'text-emerald-700' : 'text-rose-700'
                       }`}
                     >
@@ -575,7 +740,7 @@ export default function AccountsPage() {
                     </span>
 
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold md:w-[64px] md:text-center whitespace-nowrap ${
                         cash ? 'bg-amber-50 text-amber-800' : 'bg-indigo-50 text-indigo-700'
                       }`}
                     >
@@ -583,7 +748,7 @@ export default function AccountsPage() {
                     </span>
 
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold md:w-[76px] md:text-center whitespace-nowrap ${
                         isRequested
                           ? 'bg-amber-100 text-amber-900'
                           : isPending
@@ -606,8 +771,8 @@ export default function AccountsPage() {
                     />
                   )}
 
-                  <div className="flex items-center gap-1">
-                    {isPending && (
+                  <div className="flex items-center gap-1 md:w-[88px] md:justify-end">
+                    {allowMarkPaid && (
                       <button
                         type="button"
                         onClick={() => handleMarkPaid(row)}
@@ -617,22 +782,26 @@ export default function AccountsPage() {
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(row)}
-                      className="p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 cursor-pointer"
-                      title={isMarathi ? 'एडिट' : 'Edit'}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSoftDelete(row)}
-                      className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
-                      title={isMarathi ? 'डिलीट' : 'Soft Delete'}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {allowEdit && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(row)}
+                        className="p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 cursor-pointer"
+                        title={isMarathi ? 'एडिट' : 'Edit'}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {canDeleteRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleSoftDelete(row)}
+                        className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                        title={isMarathi ? 'डिलीट' : 'Soft Delete'}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -684,18 +853,21 @@ export default function AccountsPage() {
         isMarathi={isMarathi}
         isSuperadmin={isSuperadmin}
         actorName={actorName}
+        actorId={actorId}
         onSaved={loadEntries}
       />
 
-      <BulkFeeModal
-        open={bulkModalOpen}
-        onClose={() => setBulkModalOpen(false)}
-        entries={entries}
-        societyFlats={societyFlats}
-        isMarathi={isMarathi}
-        actorName={actorName}
-        onCreated={loadEntries}
-      />
+      {isSuperadmin && (
+        <BulkFeeModal
+          open={bulkModalOpen}
+          onClose={() => setBulkModalOpen(false)}
+          entries={entries}
+          societyFlats={societyFlats}
+          isMarathi={isMarathi}
+          actorName={actorName}
+          onCreated={loadEntries}
+        />
+      )}
     </div>
   );
 }

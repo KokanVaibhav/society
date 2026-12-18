@@ -1,13 +1,13 @@
 // src/components/common/FlatSwitcher.jsx
 import React, { useState } from 'react';
-import { Building2, ChevronDown, Check } from 'lucide-react';
+import { Building2, ChevronDown, Check, Layers } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 
 export default function FlatSwitcher() {
-  const { flats, activeFlat, setActiveFlat } = useAuth();
-  const { t } = useLanguage();
+  const { flats, activeFlat, viewAllFlats, setActiveFlat, setViewAllFlats } = useAuth();
+  const { t, isMarathi } = useLanguage();
   const [open, setOpen] = useState(false);
 
   if (!flats || flats.length === 0) return null;
@@ -31,11 +31,21 @@ export default function FlatSwitcher() {
         onClick={() => setOpen((prev) => !prev)}
         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600 text-white hover:bg-blue-700 shadow-sm text-xs font-bold transition cursor-pointer"
       >
-        <Building2 className="w-3.5 h-3.5" />
+        {viewAllFlats ? (
+          <Layers className="w-3.5 h-3.5" />
+        ) : (
+          <Building2 className="w-3.5 h-3.5" />
+        )}
         <span>
-          {t('flatLabel')} {activeFlat}
+          {viewAllFlats
+            ? isMarathi
+              ? 'सर्व फ्लॅट्स'
+              : 'All Flats'
+            : `${t('flatLabel')} ${activeFlat}`}
         </span>
-        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown
+          className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+        />
       </button>
 
       <AnimatePresence>
@@ -51,10 +61,33 @@ export default function FlatSwitcher() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 6, scale: 0.96 }}
               transition={{ duration: 0.16 }}
-              className="absolute right-0 mt-2 w-48 rounded-2xl bg-white shadow-xl border border-slate-200 py-1.5 z-40"
+              className="absolute right-0 mt-2 w-52 rounded-2xl bg-white shadow-xl border border-slate-200 py-1.5 z-40"
             >
+              {/* All Flats option (shown only when user has 2+ flats) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setViewAllFlats(true);
+                  setOpen(false);
+                }}
+                className={`w-full px-3.5 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-50 transition cursor-pointer border-b border-slate-100 mb-1 ${
+                  viewAllFlats ? 'font-bold text-blue-700 bg-blue-50/60' : 'text-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Layers className="w-3.5 h-3.5 text-blue-600" />
+                  <div>
+                    <div>{isMarathi ? 'सर्व फ्लॅट्स' : 'All Flats'}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {flats.map((f) => f.flat_no).join(', ')}
+                    </div>
+                  </div>
+                </div>
+                {viewAllFlats && <Check className="w-4 h-4 text-blue-600" />}
+              </button>
+
               {flats.map((item) => {
-                const isSelected = item.flat_no === activeFlat;
+                const isSelected = !viewAllFlats && item.flat_no === activeFlat;
                 return (
                   <button
                     key={item.flat_no}

@@ -2,8 +2,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Printer,
-  ImageDown,
-  Download,
   CheckCircle2,
   Clock,
   Hourglass,
@@ -12,6 +10,10 @@ import {
   QrCode,
   ReceiptText,
   AlertCircle,
+  KeyRound,
+  CalendarCheck2,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
@@ -19,10 +21,8 @@ import { useLanguage } from '../../context/LanguageContext';
 import MyDuesUpiPaymentModal from '../../components/dues/MyDuesUpiPaymentModal';
 import MyDuesReceiptModal from '../../components/dues/MyDuesReceiptModal';
 import { formatINR, formatShortDate, toMarathiDigits } from '../../utils/formatters';
-import { exportToCSV } from '../../utils/exportUtils';
-import { printHtmlDocument } from '../../utils/pdfPrintUtils';
-import { exportElementAsImage } from '../../utils/imagePrintUtils';
-import { showError, showSuccess, showWarning } from '../../utils/alert';
+import { printMyDuesStatement } from '../../utils/pdfPrintUtils';
+import { showError } from '../../utils/alert';
 
 function isCashMode(mode) {
   return String(mode || '').trim().toLowerCase() === 'cash';
@@ -34,13 +34,38 @@ function extractRejectReason(note) {
   return match ? match[1].trim() : '';
 }
 
+function getCategoryIcon(category = '') {
+  const c = String(category || '').toLowerCase();
+  if (c.includes('noc') || c.includes('rent')) return KeyRound;
+  if (c.includes('annual') || c.includes('maintenance')) return CalendarCheck2;
+  if (c.includes('puja') || c.includes('puje') || c.includes('jatra') || c.includes('festival')) {
+    return Sparkles;
+  }
+  return ReceiptText;
+}
+
+function expandFlatCandidates(flatList = []) {
+  const set = new Set();
+  flatList.forEach((raw) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    set.add(clean);
+    const num = Number(clean);
+    if (!Number.isNaN(num)) {
+      const s = String(num);
+      set.add(s);
+      set.add(s.padStart(3, '0'));
+    }
+  });
+  return Array.from(set);
+}
+
 export default function MyDuesPage() {
-  const { user, profile, activeFlat, flats } = useAuth();
+  const { user, profile, activeFlat, viewAllFlats, flats } = useAuth();
   const { isMarathi, t } = useLanguage();
 
   const actorName = profile?.full_name || user?.email || 'Member';
 
-  const [selectedFlat, setSelectedFlat] = useState(activeFlat || '');
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -51,34 +76,27 @@ export default function MyDuesPage() {
   const [payModal, setPayModal] = useState(null);
   const [activeReceipt, setActiveReceipt] = useState(null);
 
-  useEffect(() => {
-    if (activeFlat) {
-      setSelectedFlat(String(activeFlat));
-    } else if (Array.isArray(flats) && flats.length > 0 && flats[0]?.flat_no) {
-      setSelectedFlat(String(flats[0].flat_no));
-    }
-  }, [activeFlat, flats]);
+  const userFlats = useMemo(() => {
+    const list = (Array.isArray(flats) ? flats : [])
+      .map((f) => String(f?.flat_no || '').trim())
+      .filter(Boolean);
+    if (list.length > 0) return Array.from(new Set(list));
+    const fallback = String(activeFlat || profile?.flat_no || '').trim();
+    return fallback ? [fallback] : [];
+  }, [flats, activeFlat, profile?.flat_no]);
 
-  const userFlatOptions = useMemo(() => {
-    const set = new Set();
-    if (activeFlat) set.add(String(activeFlat).trim());
-    (flats || []).forEach((f) => {
-      if (f?.flat_no) set.add(String(f.flat_no).trim());
-    });
-    return Array.from(set);
-  }, [activeFlat, flats]);
+  const targetFlats = useMemo(() => {
+    if (viewAllFlats && userFlats.length > 1) return userFlats;
+    const single = String(activeFlat || userFlats[0] || '').trim();
+    return single ? [single] : [];
+  }, [viewAllFlats, userFlats, activeFlat]);
 
   const loadMyDues = useCallback(async () => {
-    const targetFlat = String(selectedFlat || '').trim();
-    if (!targetFlat) {
+    const candidates = expandFlatCandidates(targetFlats);
+    if (candidates.length === 0) {
       setRecords([]);
       return;
     }
-
-    const numericFlat = String(Number(targetFlat));
-    const candidates = Array.from(
-      new Set([targetFlat, numericFlat, numericFlat.padStart(3, '0')].filter(Boolean))
-    );
 
     setLoading(true);
     const { data, error } = await supabase
@@ -96,7 +114,7 @@ export default function MyDuesPage() {
     }
 
     setRecords(Array.isArray(data) ? data : []);
-  }, [selectedFlat, isMarathi]);
+  }, [targetFlats, isMarathi]);
 
   useEffect(() => {
     loadMyDues();
@@ -167,11 +185,23 @@ export default function MyDuesPage() {
     };
   }, [records]);
 
+  const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
+  const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : String(val ?? ''));
+
+  const scopeLabel =
+    viewAllFlats && userFlats.length > 1
+      ? isMarathi
+        ? `सर्व फ्लॅट्स (${userFlats.map((f) => fmtNum(f)).join(', ')})`
+        : `All Flats (${userFlats.join(', ')})`
+      : `${t('flatLabel')} ${targetFlats[0] ? fmtNum(targetFlats[0]) : '-'}`;
+
   const openSinglePay = (item) => {
     setPayModal({
       items: [item],
       totalAmount: Number(item.amount) || 0,
       label: item.category,
+      category: item.category,
+      flatNo: item.flat_no || activeFlat || targetFlats[0] || '',
     });
   };
 
@@ -184,35 +214,19 @@ export default function MyDuesPage() {
       label: isMarathi
         ? `सर्व थकीत (${toMarathiDigits(pendingItems.length)})`
         : `All Pending (${pendingItems.length})`,
+      category: 'default',
+      flatNo: viewAllFlats ? userFlats.join(',') : targetFlats[0] || '',
     });
   };
 
-  const handleExport = () => {
-    if (filteredRows.length === 0) {
-      showWarning(isMarathi ? 'एक्सपोर्टसाठी डेटा नाही' : 'No rows to export');
-      return;
-    }
-    const cleanExport = filteredRows.map((r) => ({
-      Invoice_No: r.invoice_no || '-',
-      Flat_No: r.flat_no || selectedFlat,
-      Year: r.year || '',
-      Payment_Year: r.payment_year || '',
-      Category: r.category || '',
-      Amount: r.amount || 0,
-      Date: r.date || '',
-      Status: r.status || '',
-      Mode: r.mode || '',
-      Description: r.description || '',
-      Note: r.note || '',
-    }));
-
-    const ok = exportToCSV(cleanExport, `my-dues-flat-${selectedFlat || 'all'}`);
-    if (ok) showSuccess(isMarathi ? 'CSV एक्सपोर्ट पूर्ण' : 'CSV Exported');
+  const handlePrintPdf = () => {
+    printMyDuesStatement({
+      records: filteredRows,
+      printedBy: actorName,
+      isMarathi,
+      title: `${t('dues')} - ${scopeLabel}`,
+    });
   };
-
-  const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
-  const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
-  const flatDisplay = selectedFlat ? fmtNum(selectedFlat) : '-';
 
   const scrollingSummaryCards = [
     {
@@ -243,31 +257,21 @@ export default function MyDuesPage() {
 
   return (
     <div className="space-y-2.5">
-      {/* Compact Header + Total Pay & Export Actions */}
+      {/* Compact Header (Global FlatSwitcher handles selection) */}
       <div className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Wallet className="w-4 h-4 text-indigo-600 shrink-0" />
           <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
             {t('dues')}
           </h1>
-          {userFlatOptions.length > 1 ? (
-            <select
-              value={selectedFlat}
-              onChange={(e) => setSelectedFlat(e.target.value)}
-              className="px-2 py-0.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-extrabold cursor-pointer"
-            >
-              {userFlatOptions.map((fn) => (
-                <option key={fn} value={fn}>
-                  {t('flatLabel')} {fmtNum(fn)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-extrabold">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-extrabold">
+            {viewAllFlats && userFlats.length > 1 ? (
+              <Layers className="w-3 h-3" />
+            ) : (
               <Building2 className="w-3 h-3" />
-              {t('flatLabel')} {flatDisplay}
-            </span>
-          )}
+            )}
+            <span className="truncate max-w-[180px]">{scopeLabel}</span>
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -288,29 +292,11 @@ export default function MyDuesPage() {
 
           <button
             type="button"
-            onClick={() => printHtmlDocument('my-dues-sheet', `${t('dues')} - ${selectedFlat}`)}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
+            onClick={handlePrintPdf}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">PDF</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => exportElementAsImage('my-dues-sheet', `dues-${selectedFlat || 'kv'}`)}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition cursor-pointer"
-          >
-            <ImageDown className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Img</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">CSV</span>
+            <span>PDF</span>
           </button>
         </div>
       </div>
@@ -401,8 +387,8 @@ export default function MyDuesPage() {
         ) : filteredRows.length === 0 ? (
           <div className="col-span-full bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-500">
             {isMarathi
-              ? `फ्लॅट ${flatDisplay} साठी कोणतीही नोंद आढळली नाही.`
-              : `No dues or receipts found for Flat ${flatDisplay}.`}
+              ? `${scopeLabel} साठी कोणतीही नोंद आढळली नाही.`
+              : `No dues or receipts found for ${scopeLabel}.`}
           </div>
         ) : (
           filteredRows.map((item) => {
@@ -410,6 +396,8 @@ export default function MyDuesPage() {
             const isRequested = item.status === 'Requested';
             const isPending = item.status === 'Pending';
             const rejectReason = isPending ? extractRejectReason(item.note) : '';
+            const rowFlatDisplay = item.flat_no ? fmtNum(item.flat_no) : '-';
+            const CategoryIcon = getCategoryIcon(item.category);
 
             const cardTheme = isPaid
               ? 'bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white border-slate-700'
@@ -423,14 +411,19 @@ export default function MyDuesPage() {
                 className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5 text-xs shadow-sm ${cardTheme}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider text-indigo-200 font-bold">
-                      {isMarathi ? `रूम ${flatDisplay}` : `Unit ${flatDisplay}`}
-                      {item.year ? ` • ${isMarathi ? 'वर्ष' : 'Yr'} ${fmtNum(item.year)}` : ''}
-                      {item.invoice_no ? ` • #${item.invoice_no}` : ''}
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0 mt-0.5">
+                      <CategoryIcon className="w-4 h-4 text-indigo-200" />
                     </div>
-                    <div className="text-sm font-extrabold text-white mt-0.5">
-                      {item.category}
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-indigo-200 font-bold">
+                        {isMarathi ? `रूम ${rowFlatDisplay}` : `Unit ${rowFlatDisplay}`}
+                        {item.year ? ` • ${isMarathi ? 'वर्ष' : 'Yr'} ${fmtNum(item.year)}` : ''}
+                        {item.invoice_no ? ` • #${item.invoice_no}` : ''}
+                      </div>
+                      <div className="text-sm font-extrabold text-white mt-0.5 truncate">
+                        {item.category}
+                      </div>
                     </div>
                   </div>
 
@@ -511,7 +504,7 @@ export default function MyDuesPage() {
       <MyDuesUpiPaymentModal
         payModal={payModal}
         onClose={() => setPayModal(null)}
-        selectedFlat={selectedFlat}
+        selectedFlat={payModal?.flatNo || targetFlats[0] || ''}
         isMarathi={isMarathi}
         actorName={actorName}
         onRequestedSent={loadMyDues}
@@ -519,7 +512,7 @@ export default function MyDuesPage() {
 
       <MyDuesReceiptModal
         receipt={activeReceipt}
-        flatNo={selectedFlat}
+        flatNo={activeReceipt?.flat_no || targetFlats[0] || ''}
         isMarathi={isMarathi}
         appName={t('appName')}
         onClose={() => setActiveReceipt(null)}

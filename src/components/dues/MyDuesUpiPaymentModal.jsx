@@ -1,26 +1,48 @@
 // src/components/dues/MyDuesUpiPaymentModal.jsx
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
-import { Copy, ExternalLink, MessageCircle, Send, X } from 'lucide-react';
+import { Copy, ExternalLink, MessageCircle, Send, X, Landmark } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { formatINR } from '../../utils/formatters';
 import { showError, showSuccess } from '../../utils/alert';
 
 const UPI_STORAGE_KEY = 'kv_society_upi_settings_v1';
 
-function readSocietyUpiSettings() {
+const DEFAULT_FALLBACK = {
+  profile_key: 'default',
+  label: 'Default',
+  payee_name: 'KV Society',
+  upi_id: 'society@okaxis',
+  whatsapp_no: '',
+  bank_name: '',
+  account_no: '',
+  ifsc_code: '',
+};
+
+function readLocalFallback() {
   try {
     const raw = localStorage.getItem(UPI_STORAGE_KEY);
-    if (!raw) return { upiId: 'society@okaxis', payeeName: 'KV Society', whatsappNo: '' };
+    if (!raw) return DEFAULT_FALLBACK;
     const parsed = JSON.parse(raw);
     return {
-      upiId: parsed.upiId || 'society@okaxis',
-      payeeName: parsed.payeeName || 'KV Society',
-      whatsappNo: parsed.whatsappNo || '',
+      ...DEFAULT_FALLBACK,
+      upi_id: parsed.upiId || DEFAULT_FALLBACK.upi_id,
+      payee_name: parsed.payeeName || DEFAULT_FALLBACK.payee_name,
+      whatsapp_no: parsed.whatsappNo || '',
     };
   } catch {
-    return { upiId: 'society@okaxis', payeeName: 'KV Society', whatsappNo: '' };
+    return DEFAULT_FALLBACK;
   }
+}
+
+function resolveProfileKey(category = '') {
+  const c = String(category || '').toLowerCase();
+  if (c.includes('noc') || c.includes('rent')) return 'noc_charges';
+  if (c.includes('annual') || c.includes('maintenance')) return 'annual_fee';
+  if (c.includes('puja') || c.includes('puje') || c.includes('jatra') || c.includes('festival')) {
+    return 'pujechi_fee';
+  }
+  return 'default';
 }
 
 function sanitizeWhatsAppPhone(raw) {
@@ -39,16 +61,64 @@ export default function MyDuesUpiPaymentModal({
   onRequestedSent,
 }) {
   const [submitting, setSubmitting] = useState(false);
+  const [profiles, setProfiles] = useState([]);
+
+  useEffect(() => {
+    if (!payModal) return;
+
+    let active = true;
+    (async () => {
+      const { data, error } = await supabase
+        .from('payment_profiles')
+        .select('*')
+        .eq('is_active', true);
+
+      if (!active) return;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        setProfiles(data);
+      } else {
+        setProfiles([]);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [payModal]);
+
+  const activeProfile = useMemo(() => {
+    const localFallback = readLocalFallback();
+    if (!payModal) return localFallback;
+
+    const candidateKey =
+      payModal.category && payModal.category !== 'default'
+        ? resolveProfileKey(payModal.category)
+        : 'default';
+
+    const matched =
+      profiles.find((p) => p.profile_key === candidateKey) ||
+      profiles.find((p) => p.profile_key === 'default') ||
+      profiles[0];
+
+    if (!matched) return localFallback;
+
+    return {
+      ...localFallback,
+      ...matched,
+      payee_name: matched.payee_name || localFallback.payee_name,
+      upi_id: matched.upi_id || localFallback.upi_id,
+      whatsapp_no: matched.whatsapp_no || localFallback.whatsapp_no,
+    };
+  }, [profiles, payModal]);
 
   if (!payModal) return null;
 
-  const upiSettings = readSocietyUpiSettings();
   const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
 
   const buildUpiIntentUrl = (amount) => {
     const params = new URLSearchParams({
-      pa: upiSettings.upiId,
-      pn: upiSettings.payeeName || 'KV Society',
+      pa: activeProfile.upi_id,
+      pn: activeProfile.payee_name || 'KV Society',
       am: String(Number(amount || 0).toFixed(2)),
       cu: 'INR',
       tn: `Room ${selectedFlat || ''} ${payModal.label || 'Dues'}`.trim(),
@@ -62,19 +132,19 @@ export default function MyDuesUpiPaymentModal({
   };
 
   const handleCopyUpi = () => {
-    navigator.clipboard?.writeText(upiSettings.upiId);
-    showSuccess(isMarathi ? 'UPI ID कॉपी झाला' : 'UPI ID Copied', upiSettings.upiId);
+    navigator.clipboard?.writeText(activeProfile.upi_id);
+    showSuccess(isMarathi ? 'UPI ID कॉपी झाला' : 'UPI ID Copied', activeProfile.upi_id);
   };
 
   const handleWhatsAppScreenshot = () => {
-    const itemsText = payModal.items
+    const itemsText = (payModal.items || [])
       .map((it) => `${it.category}: ₹${Number(it.amount) || 0}`)
       .join(', ');
     const msg = isMarathi
-      ? `नमस्कार, रूम नं. ${selectedFlat || '-'} साठी UPI पेमेंट पूर्ण केले आहे.\nतपशील: ${itemsText}\nएकूण रक्कम: ₹${payModal.totalAmount}\nUPI ID: ${upiSettings.upiId}\n(पेमेंटचा स्क्रीनशॉट सोबत जोडत आहे)`
-      : `Hello, UPI payment completed for Room ${selectedFlat || '-'}.\nItems: ${itemsText}\nTotal: ₹${payModal.totalAmount}\nUPI ID: ${upiSettings.upiId}\n(Attaching payment screenshot)`;
+      ? `नमस्कार, रूम नं. ${selectedFlat || '-'} साठी UPI पेमेंट पूर्ण केले आहे.\nतपशील: ${itemsText}\nएकूण रक्कम: ₹${payModal.totalAmount}\nUPI ID: ${activeProfile.upi_id}\n(पेमेंटचा स्क्रीनशॉट सोबत जोडत आहे)`
+      : `Hello, UPI payment completed for Room ${selectedFlat || '-'}.\nItems: ${itemsText}\nTotal: ₹${payModal.totalAmount}\nUPI ID: ${activeProfile.upi_id}\n(Attaching payment screenshot)`;
 
-    const phone = sanitizeWhatsAppPhone(upiSettings.whatsappNo);
+    const phone = sanitizeWhatsAppPhone(activeProfile.whatsapp_no);
     const url = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
@@ -98,7 +168,7 @@ export default function MyDuesUpiPaymentModal({
     if (!confirmRes.isConfirmed) return;
 
     setSubmitting(true);
-    const ids = payModal.items.map((i) => i.id);
+    const ids = (payModal.items || []).map((i) => i.id);
     const sysYear = new Date().getFullYear();
 
     const { error } = await supabase
@@ -127,6 +197,9 @@ export default function MyDuesUpiPaymentModal({
     if (typeof onRequestedSent === 'function') onRequestedSent();
   };
 
+  const hasBankDetails =
+    activeProfile.bank_name || activeProfile.account_no || activeProfile.ifsc_code;
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3">
       <div className="w-full max-w-md rounded-3xl bg-white border-2 border-indigo-400 shadow-2xl overflow-hidden text-xs">
@@ -135,6 +208,7 @@ export default function MyDuesUpiPaymentModal({
             <div className="text-sm font-extrabold">{payModal.label}</div>
             <div className="text-[11px] text-indigo-100 tabular-nums">
               {isMarathi ? 'रक्कम:' : 'Amount:'} {fmtAmt(payModal.totalAmount)}
+              {activeProfile.payee_name ? ` • ${activeProfile.payee_name}` : ''}
             </div>
           </div>
           <button
@@ -149,9 +223,11 @@ export default function MyDuesUpiPaymentModal({
         <div className="p-4 space-y-3 text-center">
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200">
             <div className="text-left min-w-0">
-              <div className="text-[10px] font-bold text-slate-500">UPI ID</div>
+              <div className="text-[10px] font-bold text-slate-500">
+                UPI ID ({activeProfile.profile_key || 'default'})
+              </div>
               <div className="text-xs sm:text-sm font-black text-slate-900 truncate">
-                {upiSettings.upiId}
+                {activeProfile.upi_id}
               </div>
             </div>
             <button
@@ -163,6 +239,18 @@ export default function MyDuesUpiPaymentModal({
               <span>{isMarathi ? 'कॉपी' : 'Copy'}</span>
             </button>
           </div>
+
+          {hasBankDetails && (
+            <div className="text-left px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 space-y-0.5 text-[11px] text-slate-700">
+              <div className="inline-flex items-center gap-1 font-extrabold text-slate-900">
+                <Landmark className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{isMarathi ? 'बँक तपशील' : 'Bank Details'}</span>
+              </div>
+              {activeProfile.bank_name && <div>Bank: {activeProfile.bank_name}</div>}
+              {activeProfile.account_no && <div>A/C: {activeProfile.account_no}</div>}
+              {activeProfile.ifsc_code && <div>IFSC: {activeProfile.ifsc_code}</div>}
+            </div>
+          )}
 
           {/* QR Code shown on Desktop / Tablet */}
           <div className="hidden sm:flex flex-col items-center justify-center p-2.5 rounded-2xl bg-slate-50 border border-slate-200">

@@ -27,36 +27,41 @@ import { formatShortDate, toMarathiDigits } from '../../utils/formatters';
 import { showError, showSuccess } from '../../utils/alert';
 
 export default function HelpdeskPage() {
-  const { user, profile, activeFlat, activeRole } = useAuth();
+  const { user, profile, flats, activeFlat, activeRole } = useAuth();
   const { isMarathi, t } = useLanguage();
-  const { canEdit } = usePermission(activeRole);
+  const { canView, canEdit, canApprove } = usePermission(activeRole);
 
   const isSuperadmin =
     isSuperadminRole(activeRole) || isSuperadminRole(profile?.global_role);
 
   const normalizedRole = String(activeRole || '').trim().toUpperCase();
-  const isStandardUserRole = [
-    'USERS',
-    'USER',
-    'RESIDENT',
-    'MEMBER',
-    'OWNER',
-    'TENANT',
-  ].includes(normalizedRole);
 
-  // Admin / Committee / Superadmin can manage all tickets & open Action modal.
-  // Standard Users can still create Request/Complaint & cancel their own Open ticket via `canCreateTicket`.
+  // DB-driven `approve` permission (plus Superadmin/Admin) enables full Helpdesk management
+  // for custom roles (e.g. helpdesk_handler) without hardcoding role names.
   const canManageHelpdesk =
     isSuperadmin ||
-    (!isStandardUserRole &&
-      (['ADMIN', 'COMMITTEE', 'TREASURER', 'SECRETARY'].includes(normalizedRole) ||
-        Boolean(canEdit('helpdesk'))));
+    Boolean(canApprove('helpdesk')) ||
+    ['ADMIN', 'SUPERADMIN'].includes(normalizedRole);
 
   const canCreateTicket =
     isSuperadmin || canManageHelpdesk || Boolean(canEdit('helpdesk'));
 
+  const canViewHelpdesk =
+    isSuperadmin || canManageHelpdesk || canCreateTicket || Boolean(canView('helpdesk'));
+
   const actorName = profile?.full_name || user?.email || 'Member';
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : String(val));
+
+  const userFlats = useMemo(() => {
+    const list = (Array.isArray(flats) ? flats : [])
+      .map((f) => String(f?.flat_no || '').trim())
+      .filter(Boolean);
+    if (list.length > 0) return Array.from(new Set(list));
+    const fallback = String(activeFlat || profile?.flat_no || '').trim();
+    return fallback ? [fallback] : [];
+  }, [flats, activeFlat, profile?.flat_no]);
+
+  const hasMultipleFlats = userFlats.length > 1;
 
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -65,13 +70,25 @@ export default function HelpdeskPage() {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [flatFilter, setFlatFilter] = useState('ALL');
 
   const [modalType, setModalType] = useState(null);
   const [activeTicket, setActiveTicket] = useState(null);
   const [viewingDoc, setViewingDoc] = useState(null);
   const [expandedNoteId, setExpandedNoteId] = useState(null);
 
+  useEffect(() => {
+    if (!hasMultipleFlats) {
+      setFlatFilter('ALL');
+    }
+  }, [hasMultipleFlats]);
+
   const loadTickets = useCallback(async () => {
+    if (!canViewHelpdesk) {
+      setTickets([]);
+      return;
+    }
+
     setLoading(true);
     let query = supabase
       .from('helpdesk_tickets')
@@ -79,8 +96,15 @@ export default function HelpdeskPage() {
       .neq('delete_status', 'Deleted')
       .order('created_date', { ascending: false });
 
-    if (!canManageHelpdesk && user?.id) {
-      query = query.eq('user_id', user.id);
+    if (!canManageHelpdesk) {
+      if (user?.id && userFlats.length > 0) {
+        const quotedFlats = userFlats.map((f) => `"${f.replace(/"/g, '')}"`).join(',');
+        query = query.or(`user_id.eq.${user.id},flat_no.in.(${quotedFlats})`);
+      } else if (user?.id) {
+        query = query.eq('user_id', user.id);
+      } else if (userFlats.length > 0) {
+        query = query.in('flat_no', userFlats);
+      }
     }
 
     const { data, error } = await query;
@@ -91,7 +115,7 @@ export default function HelpdeskPage() {
       return;
     }
     setTickets(Array.isArray(data) ? data : []);
-  }, [canManageHelpdesk, user?.id, isMarathi]);
+  }, [canViewHelpdesk, canManageHelpdesk, user?.id, userFlats, isMarathi]);
 
   useEffect(() => {
     loadTickets();
@@ -99,12 +123,16 @@ export default function HelpdeskPage() {
 
   const handleCancelTicket = async (ticket) => {
     if (!ticket?.id || cancellingId) return;
+    if (canManageHelpdesk) return;
+    if (ticket.status !== 'Open') return;
+    if (ticket.user_id && ticket.user_id !== user?.id) return;
+
     setCancellingId(ticket.id);
 
     const { error } = await supabase
       .from('helpdesk_tickets')
       .update({
-        status: 'Closed',
+        status: 'Cancelled',
         updated_by: actorName,
         updated_date: new Date().toISOString(),
       })
@@ -117,9 +145,44 @@ export default function HelpdeskPage() {
       return;
     }
 
-    showSuccess(isMarathi ? 'तिकीट बंद केले गेले' : 'Ticket cancelled');
+    showSuccess(isMarathi ? 'तिकीट रद्द केले गेले' : 'Ticket cancelled');
     loadTickets();
   };
+
+  const availableFlatsForFilter = useMemo(() => {
+    if (canManageHelpdesk) {
+      const set = new Set(userFlats);
+      tickets.forEach((tk) => {
+        const fn = String(tk.flat_no || '').trim();
+        if (fn) set.add(fn);
+      });
+      return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    }
+    return userFlats;
+  }, [canManageHelpdesk, userFlats, tickets]);
+
+  const scopedTickets = useMemo(() => {
+    if (canManageHelpdesk) {
+      if (flatFilter === 'ALL') return tickets;
+      return tickets.filter((tk) => String(tk.flat_no || '').trim() === flatFilter);
+    }
+
+    if (hasMultipleFlats) {
+      if (flatFilter === 'ALL') return tickets;
+      return tickets.filter((tk) => String(tk.flat_no || '').trim() === flatFilter);
+    }
+
+    if (userFlats.length === 1) {
+      const singleFlat = userFlats[0];
+      return tickets.filter(
+        (tk) =>
+          String(tk.flat_no || '').trim() === singleFlat ||
+          (!tk.flat_no && tk.user_id === user?.id)
+      );
+    }
+
+    return tickets;
+  }, [canManageHelpdesk, hasMultipleFlats, flatFilter, tickets, userFlats, user?.id]);
 
   const summary = useMemo(() => {
     let openCount = 0;
@@ -127,19 +190,19 @@ export default function HelpdeskPage() {
     let complaintCount = 0;
     let closedCount = 0;
 
-    tickets.forEach((tk) => {
+    scopedTickets.forEach((tk) => {
       if (tk.status === 'Open' || tk.status === 'In-Progress') openCount += 1;
-      if (['Closed', 'Resolved', 'Approved'].includes(tk.status)) closedCount += 1;
+      if (['Closed', 'Cancelled', 'Resolved', 'Approved'].includes(tk.status)) closedCount += 1;
       if (tk.type === HELPDESK_TYPES.REQUEST) requestCount += 1;
       if (tk.type === HELPDESK_TYPES.COMPLAINT) complaintCount += 1;
     });
 
     return { openCount, requestCount, complaintCount, closedCount };
-  }, [tickets]);
+  }, [scopedTickets]);
 
   const filteredTickets = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tickets.filter((tk) => {
+    return scopedTickets.filter((tk) => {
       if (typeFilter !== 'ALL' && tk.type !== typeFilter) return false;
       if (statusFilter !== 'ALL' && tk.status !== statusFilter) return false;
       if (!q) return true;
@@ -154,7 +217,22 @@ export default function HelpdeskPage() {
         String(tk.created_by || '').toLowerCase().includes(q)
       );
     });
-  }, [tickets, search, typeFilter, statusFilter]);
+  }, [scopedTickets, search, typeFilter, statusFilter]);
+
+  if (!canViewHelpdesk) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs font-bold text-slate-600">
+        {isMarathi
+          ? 'हेल्पडेस्क पाहण्याची परवानगी नाही.'
+          : 'You do not have permission to view Helpdesk.'}
+      </div>
+    );
+  }
+
+  const entryModalFlat =
+    hasMultipleFlats && flatFilter !== 'ALL'
+      ? flatFilter
+      : activeFlat || userFlats[0] || profile?.flat_no || '';
 
   return (
     <div className="space-y-2 sm:space-y-2.5 text-xs">
@@ -263,7 +341,11 @@ export default function HelpdeskPage() {
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-slate-200 p-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+      <div
+        className={`bg-white rounded-xl border border-slate-200 p-2 grid grid-cols-2 ${
+          canManageHelpdesk || hasMultipleFlats ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
+        } gap-1.5`}
+      >
         <div className="relative col-span-2">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
@@ -276,6 +358,25 @@ export default function HelpdeskPage() {
             className="w-full pl-8 pr-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50"
           />
         </div>
+
+        {(canManageHelpdesk || hasMultipleFlats) && (
+          <select
+            value={flatFilter}
+            onChange={(e) => setFlatFilter(e.target.value)}
+            className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-bold"
+          >
+            <option value="ALL">
+              {canManageHelpdesk
+                ? isMarathi ? 'सर्व फ्लॅट्स' : 'All Flats'
+                : isMarathi ? 'माझे सर्व फ्लॅट्स' : 'All My Flats'}
+            </option>
+            {availableFlatsForFilter.map((fn) => (
+              <option key={fn} value={fn}>
+                {isMarathi ? `रूम ${fmtNum(fn)}` : `Flat ${fn}`}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={typeFilter}
@@ -298,6 +399,7 @@ export default function HelpdeskPage() {
           <option value="Approved">Approved</option>
           <option value="Resolved">Resolved</option>
           <option value="Closed">Closed</option>
+          <option value="Cancelled">Cancelled</option>
           <option value="Rejected">Rejected</option>
         </select>
       </div>
@@ -460,7 +562,7 @@ export default function HelpdeskPage() {
                       <Ban className="w-3 h-3" />
                       <span>
                         {cancellingId === tk.id
-                          ? isMarathi ? 'बंद होत आहे...' : 'Closing...'
+                          ? isMarathi ? 'रद्द होत आहे...' : 'Cancelling...'
                           : isMarathi ? 'रद्द करा' : 'Cancel'}
                       </span>
                     </button>
@@ -488,7 +590,7 @@ export default function HelpdeskPage() {
         open={Boolean(modalType)}
         initialType={modalType || HELPDESK_TYPES.REQUEST}
         onClose={() => setModalType(null)}
-        flatNo={activeFlat || profile?.flat_no || ''}
+        flatNo={entryModalFlat}
         actorName={actorName}
         userId={user?.id || null}
         onSaved={loadTickets}

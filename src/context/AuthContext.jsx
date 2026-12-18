@@ -5,12 +5,39 @@ import { supabase } from '../config/supabaseClient';
 const FLAT_STORAGE_KEY = 'kv_active_flat';
 const AuthContext = createContext(null);
 
+function buildPermissionsMap(rows = []) {
+  const map = {};
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    const roleKey = String(row?.role_name || '').trim().toLowerCase();
+    const modKey = String(row?.module_key || '').trim();
+    if (!roleKey || !modKey) return;
+
+    if (!map[roleKey]) map[roleKey] = {};
+    map[roleKey][modKey] = {
+      view: Boolean(row.can_view),
+      edit: Boolean(row.can_edit),
+      approve: Boolean(row.can_approve),
+    };
+  });
+  return map;
+}
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [flats, setFlats] = useState([]);
   const [activeFlat, setActiveFlatState] = useState('');
+  const [viewAllFlats, setViewAllFlatsState] = useState(false);
+  const [rolePermissionsMap, setRolePermissionsMap] = useState({});
   const [loading, setLoading] = useState(true);
+
+  const refreshPermissions = useCallback(async () => {
+    const { data, error } = await supabase.from('role_permissions').select('*');
+    if (error) {
+      return;
+    }
+    setRolePermissionsMap(buildPermissionsMap(data));
+  }, []);
 
   const loadUserHydration = useCallback(async (authSession) => {
     setLoading(true);
@@ -20,6 +47,8 @@ export function AuthProvider({ children }) {
       setProfile(null);
       setFlats([]);
       setActiveFlatState('');
+      setViewAllFlatsState(false);
+      setRolePermissionsMap({});
       setLoading(false);
       return;
     }
@@ -38,14 +67,19 @@ export function AuthProvider({ children }) {
       setProfile(null);
       setFlats([]);
       setActiveFlatState('');
+      setViewAllFlatsState(false);
+      setRolePermissionsMap({});
       setLoading(false);
       return;
     }
 
-    const { data: flatRows } = await supabase
-      .from('user_flats')
-      .select('flat_no, flat_role, occupancy, is_primary')
-      .eq('user_id', prof.id);
+    const [{ data: flatRows }, { data: permRows }] = await Promise.all([
+      supabase
+        .from('user_flats')
+        .select('flat_no, flat_role, occupancy, is_primary')
+        .eq('user_id', prof.id),
+      supabase.from('role_permissions').select('*'),
+    ]);
 
     const list = flatRows || [];
     const savedFlat = localStorage.getItem(FLAT_STORAGE_KEY);
@@ -55,6 +89,8 @@ export function AuthProvider({ children }) {
     setProfile(prof);
     setFlats(list);
     setActiveFlatState(chosenFlat);
+    setViewAllFlatsState(false);
+    setRolePermissionsMap(buildPermissionsMap(permRows));
     if (chosenFlat) localStorage.setItem(FLAT_STORAGE_KEY, chosenFlat);
     setLoading(false);
   }, []);
@@ -70,12 +106,35 @@ export function AuthProvider({ children }) {
   }, [loadUserHydration]);
 
   const setActiveFlat = useCallback((flatNo) => {
-    setActiveFlatState(flatNo);
-    if (flatNo) localStorage.setItem(FLAT_STORAGE_KEY, flatNo);
+    const clean = String(flatNo || '').trim();
+    if (!clean) return;
+    setActiveFlatState(clean);
+    setViewAllFlatsState(false);
+    localStorage.setItem(FLAT_STORAGE_KEY, clean);
   }, []);
+
+  const setViewAllFlats = useCallback(
+    (enabled) => {
+      if (!enabled) {
+        setViewAllFlatsState(false);
+        return;
+      }
+      if (Array.isArray(flats) && flats.length > 1) {
+        setViewAllFlatsState(true);
+      }
+    },
+    [flats]
+  );
+
+  const effectiveViewAllFlats = useMemo(
+    () => Boolean(viewAllFlats && Array.isArray(flats) && flats.length > 1),
+    [viewAllFlats, flats]
+  );
 
   const logout = useCallback(async () => {
     localStorage.removeItem(FLAT_STORAGE_KEY);
+    setViewAllFlatsState(false);
+    setRolePermissionsMap({});
     await supabase.auth.signOut();
   }, []);
 
@@ -102,13 +161,31 @@ export function AuthProvider({ children }) {
       profile,
       flats,
       activeFlat,
+      viewAllFlats: effectiveViewAllFlats,
       activeRole,
+      rolePermissionsMap,
       loading,
       setActiveFlat,
+      setViewAllFlats,
       logout,
       refreshUser,
+      refreshPermissions,
     }),
-    [session, profile, flats, activeFlat, activeRole, loading, setActiveFlat, logout, refreshUser]
+    [
+      session,
+      profile,
+      flats,
+      activeFlat,
+      effectiveViewAllFlats,
+      activeRole,
+      rolePermissionsMap,
+      loading,
+      setActiveFlat,
+      setViewAllFlats,
+      logout,
+      refreshUser,
+      refreshPermissions,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

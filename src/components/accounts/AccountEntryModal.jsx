@@ -5,6 +5,45 @@ import { supabase } from '../../config/supabaseClient';
 import { getSystemYear } from '../../utils/accountsHelpers';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 
+const UPPER_ACRONYMS = new Set([
+  'NOC',
+  'FD',
+  'UPI',
+  'NEFT',
+  'RTGS',
+  'IMPS',
+  'BMC',
+  'BEST',
+  'MHADA',
+  'AGM',
+  'SGM',
+  'GST',
+  'PAN',
+  'AMC',
+]);
+
+function toProperCase(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return clean
+    .split(/(\s+)/)
+    .map((part) => {
+      if (/^\s+$/.test(part)) return part;
+      const upper = part.toUpperCase();
+      if (UPPER_ACRONYMS.has(upper)) return upper;
+      if (/\d/.test(part) && part.includes('-')) return upper;
+      if (/^[a-zA-Z]/.test(part)) {
+        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      }
+      return part;
+    })
+    .join('');
+}
+
+function normalizeInvoiceNo(inv = '') {
+  return String(inv || '').trim().toUpperCase();
+}
+
 export default function AccountEntryModal({
   open,
   onClose,
@@ -15,23 +54,27 @@ export default function AccountEntryModal({
   isMarathi,
   isSuperadmin,
   actorName,
+  actorId = null,
   onSaved,
 }) {
   const [form, setForm] = useState(initialForm);
   const [saving, setSaving] = useState(false);
   const [creatingCategory, setCreatingCategory] = useState(false);
   const [newCategoryDraft, setNewCategoryDraft] = useState('');
+  const [editReason, setEditReason] = useState('');
 
   useEffect(() => {
     if (open) {
       setForm(initialForm);
       setCreatingCategory(false);
       setNewCategoryDraft('');
+      setEditReason('');
     }
   }, [open, initialForm]);
 
   if (!open) return null;
 
+  const isEditing = Boolean(form.id);
   const isIncome = form.type === 'Income';
   const activeCategories = categoriesByType[form.type] || [];
 
@@ -47,7 +90,7 @@ export default function AccountEntryModal({
   };
 
   const handleCreateCategory = () => {
-    const clean = newCategoryDraft.trim();
+    const clean = toProperCase(newCategoryDraft);
     if (!clean) {
       showWarning(
         isMarathi ? 'कॅटेगरीचे नाव टाका' : 'Enter Category Name',
@@ -64,10 +107,23 @@ export default function AccountEntryModal({
   const handleSubmit = async (e) => {
     e.preventDefault();
     const numericAmount = Number(form.amount);
-    if (!numericAmount || numericAmount <= 0 || !form.category.trim()) {
+    if (!numericAmount || numericAmount <= 0 || !String(form.category || '').trim()) {
       showWarning(
         isMarathi ? 'माहिती अपूर्ण आहे' : 'Missing Details',
-        isMarathi ? 'कॅटेगरी आणि योग्य रक्कम आवश्यक आहे.' : 'Category and valid amount are required.'
+        isMarathi
+          ? 'कॅटेगरी आणि योग्य रक्कम आवश्यक आहे.'
+          : 'Category and valid amount are required.'
+      );
+      return;
+    }
+
+    const cleanReason = editReason.trim();
+    if (isEditing && cleanReason.length < 5) {
+      showWarning(
+        isMarathi ? 'बदलाचे कारण आवश्यक आहे' : 'Edit Reason Required',
+        isMarathi
+          ? 'नोंद अपडेट करण्यासाठी कृपया किमान ५ अक्षरांचे कारण लिहा.'
+          : 'Please enter a reason (min 5 characters) to update this entry.'
       );
       return;
     }
@@ -79,23 +135,29 @@ export default function AccountEntryModal({
 
     setSaving(true);
     const payload = {
-      invoice_no: form.invoice_no.trim() || null,
+      invoice_no: normalizeInvoiceNo(form.invoice_no) || null,
       year: Number(form.year) || sysYearNum,
       payment_year: finalPaymentYear,
       type: form.type,
-      category: form.category.trim(),
-      flat_no: form.flat_no.trim() || null,
+      category: toProperCase(form.category),
+      flat_no: String(form.flat_no || '').trim() || null,
       amount: numericAmount,
       date: form.date,
       status: form.status,
       mode: form.mode,
-      description: form.description.trim() || null,
-      note: form.note.trim() || null,
+      description: toProperCase(form.description) || null,
+      note: toProperCase(form.note) || null,
       updated_date: new Date().toISOString(),
       updated_by: actorName,
+      last_edit_reason: isEditing ? cleanReason : null,
     };
 
-    const query = form.id
+    if (!isEditing) {
+      payload.created_by = actorName;
+      payload.created_by_id = actorId;
+    }
+
+    const query = isEditing
       ? supabase.from('society_accounts').update(payload).eq('id', form.id)
       : supabase.from('society_accounts').insert(payload);
 
@@ -107,7 +169,15 @@ export default function AccountEntryModal({
       return;
     }
 
-    showSuccess(isMarathi ? 'हिशोब नोंद सेव्ह झाली' : 'Entry Saved');
+    showSuccess(
+      isMarathi
+        ? isEditing
+          ? 'हिशोब नोंद अपडेट झाली'
+          : 'हिशोब नोंद सेव्ह झाली'
+        : isEditing
+        ? 'Entry Updated'
+        : 'Entry Saved'
+    );
     onClose();
     if (typeof onSaved === 'function') onSaved();
   };
@@ -130,7 +200,7 @@ export default function AccountEntryModal({
           }`}
         >
           <span className="text-sm font-extrabold">
-            {form.id
+            {isEditing
               ? isIncome
                 ? isMarathi ? 'जमा (Income) एडिट' : 'Edit Income'
                 : isMarathi ? 'खर्च (Expense) एडिट' : 'Edit Expense'
@@ -231,7 +301,7 @@ export default function AccountEntryModal({
                 >
                   {activeCategories.map((cat) => (
                     <option key={cat} value={cat}>
-                      {cat}
+                      {toProperCase(cat)}
                     </option>
                   ))}
                 </select>
@@ -296,9 +366,11 @@ export default function AccountEntryModal({
               <input
                 type="text"
                 value={form.invoice_no}
-                onChange={(e) => setForm((f) => ({ ...f, invoice_no: e.target.value }))}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, invoice_no: e.target.value.toUpperCase() }))
+                }
                 placeholder="INV-01"
-                className="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white"
+                className="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white uppercase"
               />
             </div>
 
@@ -398,6 +470,27 @@ export default function AccountEntryModal({
               />
             </div>
           </div>
+
+          {isEditing && (
+            <div className="p-2.5 sm:p-3 rounded-2xl border border-amber-300 bg-amber-50/70">
+              <label className="block font-bold text-amber-900 mb-1">
+                {isMarathi
+                  ? 'बदलाचे कारण (Edit Reason - अनिवार्य) *'
+                  : 'Reason for Edit (Required) *'}
+              </label>
+              <input
+                type="text"
+                value={editReason}
+                onChange={(e) => setEditReason(e.target.value)}
+                placeholder={
+                  isMarathi
+                    ? 'उदा. रक्कम / तारीख / मोड चुकून भरला गेला होता...'
+                    : 'e.g. Corrected amount / date / payment mode...'
+                }
+                className="w-full px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+          )}
         </div>
 
         <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
@@ -419,6 +512,8 @@ export default function AccountEntryModal({
           >
             {saving
               ? isMarathi ? 'सेव्ह होत आहे...' : 'Saving...'
+              : isEditing
+              ? isMarathi ? 'अपडेट करा' : 'Update Entry'
               : isIncome
               ? isMarathi ? 'जमा सेव्ह करा' : 'Save Income'
               : isMarathi ? 'खर्च सेव्ह करा' : 'Save Expense'}

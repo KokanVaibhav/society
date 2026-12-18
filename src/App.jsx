@@ -14,7 +14,7 @@ import HelpdeskPage from './pages/public/HelpdeskPage';
 import AccountsPage from './pages/admin/AccountsPage';
 import PendingDuesPage from './pages/admin/PendingDuesPage';
 import MembersManagementPage from './pages/admin/MembersManagementPage';
-import RolePermissionsPage from './pages/admin/RolePermissionsPage';
+import SystemSettingsPage from './pages/admin/SystemSettingsPage';
 import CashbookPage from './pages/admin/CashbookPage';
 import RentAndNocPage from './pages/admin/RentAndNocPage';
 import InvestmentsPage from './pages/admin/InvestmentsPage';
@@ -92,7 +92,7 @@ function AppRoutes() {
           path="directory"
           element={
             <ProtectedRoute module="directory">
-                    <DirectoryPage />
+              <DirectoryPage />
             </ProtectedRoute>
           }
         />
@@ -204,7 +204,7 @@ function AppRoutes() {
           path="admin/settings"
           element={
             <ProtectedRoute module="settings">
-              <RolePermissionsPage />
+              <SystemSettingsPage />
             </ProtectedRoute>
           }
         />

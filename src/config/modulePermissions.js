@@ -1,4 +1,4 @@
-//src\config\modulePermissions.js
+// src/config/modulePermissions.js
 export const ROLES = {
   SUPERADMIN: 'Superadmin',
   ADMIN: 'Admin',
@@ -10,8 +10,8 @@ export const ROLES = {
 export const MODULE_CONFIG = {
   dashboard:    { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'] },
   my_dues:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'] },
-  notices:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'] },
-  helpdesk:     { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'] },
+  notices:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'], approve: ['Admin', 'Superadmin'] },
+  helpdesk:     { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'], approve: ['Admin', 'Superadmin'] },
   directory:    { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'] },
   profile:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'] },
 
