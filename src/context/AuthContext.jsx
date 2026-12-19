@@ -1,5 +1,5 @@
 // src/context/AuthContext.jsx
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../config/supabaseClient';
 
 const FLAT_STORAGE_KEY = 'kv_active_flat';
@@ -31,6 +31,9 @@ export function AuthProvider({ children }) {
   const [rolePermissionsMap, setRolePermissionsMap] = useState({});
   const [loading, setLoading] = useState(true);
 
+  const currentUserIdRef = useRef(null);
+  const hasHydratedRef = useRef(false);
+
   const refreshPermissions = useCallback(async () => {
     const { data, error } = await supabase.from('role_permissions').select('*');
     if (error) {
@@ -39,10 +42,20 @@ export function AuthProvider({ children }) {
     setRolePermissionsMap(buildPermissionsMap(data));
   }, []);
 
-  const loadUserHydration = useCallback(async (authSession) => {
-    setLoading(true);
+  const loadUserHydration = useCallback(async (authSession, { silent = false } = {}) => {
+    const nextUserId = authSession?.user?.id || null;
+    const isSameUserAfterHydration =
+      Boolean(nextUserId) &&
+      currentUserIdRef.current === nextUserId &&
+      hasHydratedRef.current;
+
+    if (!silent && !isSameUserAfterHydration) {
+      setLoading(true);
+    }
 
     if (!authSession?.user) {
+      currentUserIdRef.current = null;
+      hasHydratedRef.current = false;
       setSession(null);
       setProfile(null);
       setFlats([]);
@@ -62,6 +75,8 @@ export function AuthProvider({ children }) {
       .single();
 
     if (!prof || String(prof.status).toLowerCase() !== 'active') {
+      currentUserIdRef.current = null;
+      hasHydratedRef.current = false;
       await supabase.auth.signOut();
       setSession(null);
       setProfile(null);
@@ -86,20 +101,34 @@ export function AuthProvider({ children }) {
     const primaryFlat = list.find((f) => f.is_primary)?.flat_no || list[0]?.flat_no || '';
     const chosenFlat = list.some((f) => f.flat_no === savedFlat) ? savedFlat : primaryFlat;
 
+    currentUserIdRef.current = prof.id;
+    hasHydratedRef.current = true;
+
     setProfile(prof);
     setFlats(list);
-    setActiveFlatState(chosenFlat);
-    setViewAllFlatsState(false);
+    setActiveFlatState((prev) => (isSameUserAfterHydration && prev ? prev : chosenFlat));
     setRolePermissionsMap(buildPermissionsMap(permRows));
     if (chosenFlat) localStorage.setItem(FLAT_STORAGE_KEY, chosenFlat);
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => loadUserHydration(data?.session || null));
+    supabase.auth
+      .getSession()
+      .then(({ data }) => loadUserHydration(data?.session || null, { silent: false }));
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      loadUserHydration(nextSession);
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'INITIAL_SESSION') return;
+
+      if (event === 'SIGNED_OUT') {
+        loadUserHydration(null, { silent: false });
+        return;
+      }
+
+      const isBackgroundRefresh =
+        event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED';
+
+      loadUserHydration(nextSession, { silent: isBackgroundRefresh });
     });
 
     return () => listener?.subscription?.unsubscribe();
@@ -146,10 +175,10 @@ export function AuthProvider({ children }) {
   const refreshUser = useCallback(
     async (explicitSession) => {
       if (explicitSession !== undefined) {
-        return loadUserHydration(explicitSession);
+        return loadUserHydration(explicitSession, { silent: true });
       }
       const { data } = await supabase.auth.getSession();
-      return loadUserHydration(data?.session || session || null);
+      return loadUserHydration(data?.session || session || null, { silent: true });
     },
     [loadUserHydration, session]
   );

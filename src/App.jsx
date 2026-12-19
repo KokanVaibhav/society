@@ -19,6 +19,8 @@ import CashbookPage from './pages/admin/CashbookPage';
 import RentAndNocPage from './pages/admin/RentAndNocPage';
 import InvestmentsPage from './pages/admin/InvestmentsPage';
 import NoticesPage from './pages/admin/NoticesPage';
+import ReportsPage from './pages/admin/ReportsPage';
+import LettersAndDocsPage from './pages/admin/LettersAndDocsPage';
 import EmailTemplateEditor from './components/settings/EmailTemplateEditor';
 import PwaInstallBanner from './components/common/PwaInstallBanner';
 import DirectoryPage from './pages/public/DirectoryPage';
@@ -148,7 +150,7 @@ function AppRoutes() {
           path="admin/letters"
           element={
             <ProtectedRoute module="letters">
-              <ComingSoon titleKey="letters" />
+              <LettersAndDocsPage />
             </ProtectedRoute>
           }
         />
@@ -164,7 +166,7 @@ function AppRoutes() {
           path="admin/reports"
           element={
             <ProtectedRoute module="reports">
-              <ComingSoon titleKey="reports" />
+              <ReportsPage />
             </ProtectedRoute>
           }
         />

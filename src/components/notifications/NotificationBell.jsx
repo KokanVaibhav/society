@@ -1,5 +1,5 @@
 // src/components/notifications/NotificationBell.jsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, BellRing, CheckCheck, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -17,6 +17,7 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
   const { isMarathi } = useLanguage();
 
   const [open, setOpen] = useState(false);
+  const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' | 'UNREAD'
   const [enablingPush, setEnablingPush] = useState(false);
 
   const {
@@ -80,6 +81,14 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
       .catch(() => {});
   }, [user?.id, permissionStatus, registerDeviceToken]);
 
+  const visibleNotifications = useMemo(() => {
+    const list =
+      filterMode === 'UNREAD'
+        ? notifications.filter((item) => !readIds.has(item.id))
+        : notifications;
+    return list.slice(0, 20);
+  }, [notifications, readIds, filterMode]);
+
   const handleEnablePushNotifications = async () => {
     setEnablingPush(true);
     try {
@@ -119,7 +128,7 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-12 z-30 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-xl p-3 space-y-2.5 text-xs">
+        <div className="absolute right-0 top-12 z-30 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-xl p-3 space-y-2 text-xs">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
             <span className="text-xs font-extrabold text-slate-800">
               {isMarathi ? 'सूचना व अलर्ट' : 'Notifications'}
@@ -143,6 +152,32 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
+          </div>
+
+          {/* All / Unread Toggle */}
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setFilterMode('ALL')}
+              className={`flex-1 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                filterMode === 'ALL'
+                  ? 'bg-white text-indigo-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isMarathi ? 'सर्व' : 'All'} ({isMarathi ? toMarathiDigits(notifications.length) : notifications.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('UNREAD')}
+              className={`flex-1 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                filterMode === 'UNREAD'
+                  ? 'bg-white text-indigo-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isMarathi ? 'न वाचलेले' : 'Unread'} ({isMarathi ? toMarathiDigits(unreadCount) : unreadCount})
+            </button>
           </div>
 
           {permissionStatus === 'default' && (
@@ -175,14 +210,18 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
               <div className="py-4 text-center text-slate-500">
                 {isMarathi ? 'सूचना लोड होत आहेत...' : 'Loading notifications...'}
               </div>
-            ) : notifications.length === 0 ? (
+            ) : visibleNotifications.length === 0 ? (
               <div className="py-4 text-center text-slate-500">
-                {isMarathi
+                {filterMode === 'UNREAD'
+                  ? isMarathi
+                    ? 'सर्व सूचना वाचून झाल्या आहेत.'
+                    : 'No unread notifications.'
+                  : isMarathi
                   ? 'सध्या कोणतीही नवीन सूचना नाही.'
                   : 'No notifications right now.'}
               </div>
             ) : (
-              notifications.slice(0, 10).map((item) => {
+              visibleNotifications.map((item) => {
                 const isUnread = !readIds.has(item.id);
                 return (
                   <button
