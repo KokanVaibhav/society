@@ -19,6 +19,7 @@ const MODULE_LABELS = {
   dashboard: { en: 'Dashboard', mr: 'डॅशबोर्ड' },
   my_dues: { en: 'My Dues', mr: 'माझी देयके' },
   notices: { en: 'Notices', mr: 'सूचना फलक' },
+    polls: { en: 'Polls', mr: 'मतदान (Polls)' },
   helpdesk: { en: 'Helpdesk', mr: 'तक्रार निवारण' },
   directory: { en: 'Directory', mr: 'सभासद यादी' },
   profile: { en: 'Profile', mr: 'माझी माहिती' },

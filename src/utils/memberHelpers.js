@@ -43,6 +43,7 @@ export function sanitizeWhatsAppPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
   if (!digits) return '';
   if (digits.length === 10) return `91${digits}`;
+  if (digits.startsWith('0') && digits.length === 11) return `91${digits.slice(1)}`;
   return digits;
 }
 
@@ -53,28 +54,42 @@ export function getMemberType(profileRow) {
   return 'Resident';
 }
 
+export function resolveAppUrl(appUrl = '') {
+  const explicit = String(appUrl || '').trim();
+  if (explicit) return explicit;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/`;
+  }
+  return 'https://kokanvaibhav.github.io/society/#';
+}
+
 export function buildCredentialsWhatsAppMessage({
   fullName,
   email,
   password,
+  appUrl = '',
   appName = 'Kokan Vaibhav',
   isMarathi = false,
 }) {
+  const resolvedUrl = resolveAppUrl(appUrl);
+
   if (isMarathi) {
     return [
       `नमस्कार ${fullName || 'सभासद'},`,
       `${appName} ॲपमध्ये तुमचे अकाउंट तयार झाले आहे.`,
+      `ॲप लिंक: ${resolvedUrl}`,
       `ईमेल: ${email}`,
       `तात्पुरता पासवर्ड: ${password}`,
-      `कृपया ॲपमध्ये लॉगिन करून Profile पेजवर जा आणि तुमचा नवीन पासवर्ड सेट/बदला.`,
+      `कृपया वरील लिंकवरून ॲपमध्ये लॉगिन करा आणि Profile पेजवर जाऊन तुमचा नवीन पासवर्ड सेट/बदला.`,
     ].join('\n');
   }
 
   return [
     `Hello ${fullName || 'Member'},`,
     `Your account on ${appName} has been created.`,
+    `App Link: ${resolvedUrl}`,
     `Email: ${email}`,
     `Temporary Password: ${password}`,
-    `Please log in and go to your Profile page to change/set your password.`,
+    `Please log in via the link above and go to your Profile page to change/set your password.`,
   ].join('\n');
 }

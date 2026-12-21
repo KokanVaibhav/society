@@ -8,6 +8,22 @@ import { showError } from '../utils/alert';
 
 const SAVED_EMAIL_KEY = 'kv_saved_login_email';
 
+function GoogleIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.3 14.6 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"
+      />
+      <path
+        fill="#34A853"
+        d="M2.4 12c0 1.6.4 3.1 1.1 4.4l3.3-2.5c-.2-.6-.3-1.2-.3-1.9s.1-1.3.3-1.9L3.5 7.6C2.8 8.9 2.4 10.4 2.4 12z"
+        opacity="0"
+      />
+    </svg>
+  );
+}
+
 function KokanHouseArtwork({ lockOpen, onActivate, onHoverChange }) {
   return (
     <div
@@ -123,6 +139,7 @@ export default function LoginPage({ onLoginSuccess }) {
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   // If an email was already saved, open the form smoothly so user only types password
   useEffect(() => {
@@ -142,6 +159,32 @@ export default function LoginPage({ onLoginSuccess }) {
       }
     } catch {
       // Ignore storage errors
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setGoogleLoading(true);
+    const redirectTo =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'https://kokanvaibhav.github.io/society/';
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+
+    if (error) {
+      setGoogleLoading(false);
+      showError(
+        isMarathi ? 'Google लॉगिन अयशस्वी' : 'Google Login Failed',
+        error.message
+      );
     }
   };
 
@@ -255,7 +298,7 @@ export default function LoginPage({ onLoginSuccess }) {
               </div>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || googleLoading}
                 className="w-full py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-sm font-bold shadow-md shadow-orange-600/20 transition cursor-pointer"
               >
                 {submitting
@@ -266,6 +309,38 @@ export default function LoginPage({ onLoginSuccess }) {
                   ? 'लॉगिन करा'
                   : 'Login'}
               </button>
+
+              <div className="relative py-1 text-center">
+                <div className="border-t border-amber-200/80" />
+                <span className="px-2.5 bg-white text-[11px] font-semibold text-stone-400 relative -top-2.5">
+                  {isMarathi ? 'किंवा' : 'OR'}
+                </span>
+              </div>
+
+              <div className="text-center">
+                <button
+                  type="button"
+                  disabled={googleLoading || submitting}
+                  onClick={handleGoogleLogin}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-white hover:bg-stone-50 border border-stone-300 text-stone-800 text-sm font-bold shadow-xs transition disabled:opacity-60 cursor-pointer"
+                >
+                  <GoogleIcon className="w-4 h-4 shrink-0" />
+                  <span>
+                    {googleLoading
+                      ? isMarathi
+                        ? 'Google वर जात आहे...'
+                        : 'Redirecting to Google...'
+                      : isMarathi
+                      ? 'Google ने लॉगिन करा'
+                      : 'Continue with Google'}
+                  </span>
+                </button>
+                <p className="text-[10px] text-stone-500 mt-1.5">
+                  {isMarathi
+                    ? 'फक्त नोंदणीकृत (फ्लॅट असलेले) सभासद Google ने लॉगिन करू शकतात.'
+                    : 'Only registered society members with an assigned flat can sign in.'}
+                </p>
+              </div>
             </motion.form>
           )}
         </AnimatePresence>

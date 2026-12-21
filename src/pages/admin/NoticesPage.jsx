@@ -4,7 +4,10 @@ import Swal from 'sweetalert2';
 import {
   BellRing,
   Calendar,
+  Clock,
   Edit3,
+  Globe,
+  Lock,
   Mail,
   Plus,
   RefreshCw,
@@ -21,9 +24,9 @@ import {
   NOTICE_TYPES,
   formatNoticeDate,
   getAudienceLabel,
-  getNoticeTypeMeta,
   normalizeAudience,
   normalizeNoticeType,
+  normalizeVisibility,
 } from '../../utils/noticeHelpers';
 import NoticeFormModal from '../../components/notices/NoticeFormModal';
 import BatchEmailModal from '../../components/notices/BatchEmailModal';
@@ -45,6 +48,7 @@ export default function NoticesPage() {
   // Filters
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [audienceFilter, setAudienceFilter] = useState('ALL');
+  const [visibilityFilter, setVisibilityFilter] = useState('ALL');
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -98,6 +102,7 @@ export default function NoticesPage() {
     return notices.filter((item) => {
       const normType = normalizeNoticeType(item.notice_type);
       const normAud = normalizeAudience(item.audience);
+      const normVis = normalizeVisibility(item.visibility);
 
       if (!isStaff && normAud === 'COMMITTEE') {
         return false;
@@ -111,9 +116,13 @@ export default function NoticesPage() {
         return false;
       }
 
+      if (isStaff && visibilityFilter !== 'ALL' && normVis !== visibilityFilter) {
+        return false;
+      }
+
       return true;
     });
-  }, [notices, isStaff, typeFilter, audienceFilter]);
+  }, [notices, isStaff, typeFilter, audienceFilter, visibilityFilter]);
 
   const emailRecipientsForNotice = useMemo(() => {
     if (!emailModalNotice) return [];
@@ -232,9 +241,7 @@ export default function NoticesPage() {
 
       if (uErr) throw uErr;
 
-      showSuccess(
-        isMarathi ? 'नोटिफिकेशन पाठवले गेले!' : 'Notification sent!'
-      );
+      showSuccess(isMarathi ? 'नोटिफिकेशन पाठवले गेले!' : 'Notification sent!');
       loadNotices();
     } catch (err) {
       showError(
@@ -306,7 +313,7 @@ export default function NoticesPage() {
         </div>
       </div>
 
-      {/* Type Filter Pills + Audience Filter */}
+      {/* Type Filter Pills + Audience & Visibility Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
@@ -338,19 +345,31 @@ export default function NoticesPage() {
         </div>
 
         {isStaff && (
-          <select
-            value={audienceFilter}
-            onChange={(e) => setAudienceFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 cursor-pointer"
-          >
-            <option value="ALL">{isMarathi ? 'सर्व गट' : 'All Audiences'}</option>
-            <option value="ALL_RESIDENTS">
-              {isMarathi ? 'सर्व रहिवासी' : 'All Residents'}
-            </option>
-            <option value="COMMITTEE">
-              {isMarathi ? 'कमिटी सदस्य' : 'Committee Members'}
-            </option>
-          </select>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={visibilityFilter}
+              onChange={(e) => setVisibilityFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              <option value="ALL">{isMarathi ? 'सर्व दृश्यता' : 'All Visibility'}</option>
+              <option value="public">{isMarathi ? 'पब्लिक वेबसाईट' : 'Public Website'}</option>
+              <option value="internal">{isMarathi ? 'फक्त ॲपमध्ये' : 'App Only'}</option>
+            </select>
+
+            <select
+              value={audienceFilter}
+              onChange={(e) => setAudienceFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              <option value="ALL">{isMarathi ? 'सर्व गट' : 'All Audiences'}</option>
+              <option value="ALL_RESIDENTS">
+                {isMarathi ? 'सर्व रहिवासी' : 'All Residents'}
+              </option>
+              <option value="COMMITTEE">
+                {isMarathi ? 'कमिटी सदस्य' : 'Committee Members'}
+              </option>
+            </select>
+          </div>
         )}
       </div>
 
@@ -368,6 +387,8 @@ export default function NoticesPage() {
           {visibleNotices.map((item) => {
             const normType = normalizeNoticeType(item.notice_type);
             const normAud = normalizeAudience(item.audience);
+            const normVis = normalizeVisibility(item.visibility);
+            const isPublic = normVis === 'public' && normAud !== 'COMMITTEE';
             const isCommitteeOnly = normAud === 'COMMITTEE';
             const isSendingPush = sendingPushId === item.id;
 
@@ -402,9 +423,45 @@ export default function NoticesPage() {
                         <span>{getAudienceLabel(normAud, isMarathi)}</span>
                       </span>
 
+                      {isStaff && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                            isPublic
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {isPublic ? (
+                            <Globe className="w-3 h-3" />
+                          ) : (
+                            <Lock className="w-3 h-3" />
+                          )}
+                          <span>
+                            {isPublic
+                              ? isMarathi
+                                ? 'पब्लिक वेबसाईट'
+                                : 'Public'
+                              : isMarathi
+                              ? 'फक्त ॲप'
+                              : 'App Only'}
+                          </span>
+                        </span>
+                      )}
+
+                      {item.event_date && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 text-[10px] font-bold">
+                          <Calendar className="w-3 h-3" />
+                          <span>
+                            {isMarathi ? 'कार्यक्रम:' : 'Event:'}{' '}
+                            {formatNoticeDate(item.event_date)}
+                            {item.event_time ? ` • ${item.event_time}` : ''}
+                          </span>
+                        </span>
+                      )}
+
                       {item.due_date && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">
-                          <Calendar className="w-3 h-3" />
+                          <Clock className="w-3 h-3" />
                           <span>
                             {isMarathi ? 'अंतिम तारीख:' : 'Due:'}{' '}
                             {formatNoticeDate(item.due_date)}
@@ -491,17 +548,15 @@ export default function NoticesPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 border-t border-slate-100 pt-2">
                   <div>
                     {isMarathi ? 'तयार:' : 'By:'} {item.created_by || '-'}
-                    {item.updated_by ? ` • ${isMarathi ? 'अपडेट:' : 'Upd:'} ${item.updated_by}` : ''}
+                    {item.updated_by
+                      ? ` • ${isMarathi ? 'अपडेट:' : 'Upd:'} ${item.updated_by}`
+                      : ''}
                   </div>
 
                   {isStaff && (
                     <div className="flex items-center gap-3 font-semibold text-slate-500">
-                      <span>
-                        Push: {item.push_sent_count || 0}
-                      </span>
-                      <span>
-                        Email: {item.email_sent_count || 0}
-                      </span>
+                      <span>Push: {item.push_sent_count || 0}</span>
+                      <span>Email: {item.email_sent_count || 0}</span>
                     </div>
                   )}
                 </div>

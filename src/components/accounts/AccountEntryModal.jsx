@@ -65,7 +65,15 @@ export default function AccountEntryModal({
 
   useEffect(() => {
     if (open) {
-      setForm(initialForm);
+      const isNew = !initialForm?.id;
+      setForm(
+        isNew
+          ? {
+              ...initialForm,
+              status: 'Pending',
+            }
+          : initialForm
+      );
       setCreatingCategory(false);
       setNewCategoryDraft('');
       setEditReason('');
@@ -143,7 +151,7 @@ export default function AccountEntryModal({
       flat_no: String(form.flat_no || '').trim() || null,
       amount: numericAmount,
       date: form.date,
-      status: form.status,
+      status: form.status || 'Pending',
       mode: form.mode,
       description: toProperCase(form.description) || null,
       note: toProperCase(form.note) || null,
@@ -428,9 +436,9 @@ export default function AccountEntryModal({
                 onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
                 className="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
               >
-                <option value="Paid">Paid</option>
-                <option value="Requested">Requested</option>
                 <option value="Pending">Pending</option>
+                <option value="Requested">Requested</option>
+                <option value="Paid">Paid</option>
               </select>
             </div>
           </div>

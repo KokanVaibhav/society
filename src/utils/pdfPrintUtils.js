@@ -402,3 +402,245 @@ export function printMyDuesStatement({
   }, 350);
   return true;
 }
+
+/**
+ * Society Poll Result PDF Generator (A4 Portrait, Marathi-safe)
+ * Respects anonymous polls (hides voter/flat breakdown when is_anonymous is true).
+ */
+export function printPollResultPdf({
+  poll,
+  options = [],
+  votes = [],
+  printedBy = 'Superadmin',
+  isMarathi = false,
+} = {}) {
+  if (!poll) return false;
+
+  const win = window.open('', '_blank', 'width=920,height=720');
+  if (!win) return false;
+
+  const timestamp = formatAuditTimestamp();
+  const isAnonymous = Boolean(poll.is_anonymous);
+  const audience = String(poll.audience || 'ALL_RESIDENTS').toUpperCase();
+  const isClosed =
+    poll.is_active === false ||
+    (poll.closes_at && Date.now() > new Date(poll.closes_at).getTime());
+
+  const countMap = new Map();
+  (options || []).forEach((opt) => countMap.set(opt.id, 0));
+  (votes || []).forEach((v) => {
+    if (v?.option_id) {
+      countMap.set(v.option_id, (countMap.get(v.option_id) || 0) + 1);
+    }
+  });
+
+  const totalVotes = (votes || []).length;
+
+  const optionRowsHtml = (options || [])
+    .map((opt, idx) => {
+      const count = countMap.get(opt.id) || 0;
+      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td style="font-weight:700;">${escapeHtml(opt.label)}</td>
+          <td style="text-align:center; font-weight:700;">${count}</td>
+          <td style="width:190px;">
+            <div class="bar-wrap">
+              <div class="bar-fill" style="width:${pct}%;"></div>
+            </div>
+            <div class="bar-pct">${pct}%</div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const optionLabelMap = new Map((options || []).map((o) => [o.id, o.label]));
+
+  const votersSectionHtml = isAnonymous
+    ? `<div class="anon-note">${escapeHtml(
+        isMarathi
+          ? 'हा पोल गोपनीय (Anonymous) असल्याने मतदारांची नावे/रूम नंबर रिपोर्टमध्ये समाविष्ट नाहीत.'
+          : 'This poll is anonymous; individual voter/flat details are omitted.'
+      )}</div>`
+    : `
+      <h3 class="sec-title">${escapeHtml(
+        isMarathi ? 'मतदान तपशील (Room / Voter Log)' : 'Vote Log (Room / Voter)'
+      )}</h3>
+      <table class="poll-table">
+        <thead>
+          <tr>
+            <th style="width:44px; text-align:center;">#</th>
+            <th style="width:120px;">${escapeHtml(isMarathi ? 'रूम / फ्लॅट' : 'Flat / Room')}</th>
+            <th>${escapeHtml(isMarathi ? 'निवडलेला पर्याय' : 'Selected Option')}</th>
+            <th style="width:140px;">${escapeHtml(isMarathi ? 'वेळ' : 'Voted At')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            (votes || []).length > 0
+              ? (votes || [])
+                  .map(
+                    (v, i) => `
+                  <tr>
+                    <td style="text-align:center;">${i + 1}</td>
+                    <td>${escapeHtml(v.voter_flat_no || (isMarathi ? 'कमिटी' : 'Committee'))}</td>
+                    <td>${escapeHtml(optionLabelMap.get(v.option_id) || '-')}</td>
+                    <td>${escapeHtml(formatDateShort(v.created_at))}</td>
+                  </tr>
+                `
+                  )
+                  .join('')
+              : `<tr><td colspan="4" style="text-align:center; color:#64748b;">${escapeHtml(
+                  isMarathi ? 'कोणतीही मते नोंदवलेली नाहीत.' : 'No votes recorded.'
+                )}</td></tr>`
+          }
+        </tbody>
+      </table>
+    `;
+
+  const statusLabel = isClosed
+    ? isMarathi ? 'अंतिम निकाल (Closed)' : 'Final Result (Closed)'
+    : isMarathi ? 'तात्पुरता निकाल (Open)' : 'Provisional (Open)';
+
+  const audienceLabel =
+    audience === 'COMMITTEE'
+      ? isMarathi ? 'कमिटी सदस्य' : 'Committee Members'
+      : isMarathi ? 'सर्व रहिवासी' : 'All Residents';
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="mr">
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(poll.title || 'Poll Result')}</title>
+        <style>
+          @page { size: A4 portrait; margin: 12mm; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          body {
+            font-family: 'Noto Sans Devanagari', 'Segoe UI', Arial, sans-serif;
+            margin: 0;
+            padding: 12px;
+            color: #0f172a;
+            background: #ffffff;
+          }
+          .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #0f172a;
+            margin-bottom: 14px;
+          }
+          .society { font-size: 19px; font-weight: 900; color: #1e3a8a; }
+          .sub { font-size: 11px; color: #475569; }
+          .badge {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 999px;
+            background: #eef2ff;
+            color: #3730a3;
+            font-size: 11px;
+            font-weight: 800;
+            border: 1px solid #c7d2fe;
+          }
+          .poll-box {
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 12px 14px;
+            background: #f8fafc;
+            margin-bottom: 14px;
+          }
+          .poll-title { font-size: 16px; font-weight: 900; margin: 0 0 4px; }
+          .poll-desc { font-size: 12px; color: #475569; margin: 0 0 8px; }
+          .meta-row { font-size: 11px; color: #334155; display: flex; flex-wrap: wrap; gap: 14px; }
+          .sec-title { font-size: 13px; font-weight: 800; margin: 16px 0 6px; color: #0f172a; }
+          .poll-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+          .poll-table th, .poll-table td { border: 1px solid #cbd5e1; padding: 7px 8px; vertical-align: middle; }
+          .poll-table th { background: #f1f5f9; text-align: left; font-weight: 800; }
+          .bar-wrap { width: 100%; height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+          .bar-fill { height: 100%; background: #4f46e5; }
+          .bar-pct { font-size: 10px; font-weight: 800; color: #334155; margin-top: 2px; }
+          .anon-note {
+            margin-top: 14px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #f1f5f9;
+            font-size: 11px;
+            color: #475569;
+          }
+          .footer {
+            margin-top: 20px;
+            padding-top: 8px;
+            border-top: 1px solid #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            font-size: 9px;
+            color: #64748b;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div>
+            <div class="society">कोकण वैभव चाळ कमिटी</div>
+            <div class="sub">००३, कोकण वैभव, लोअर परेल (प.), मुंबई - ४०० ०१३.</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="badge">${escapeHtml(statusLabel)}</div>
+            <div class="sub" style="margin-top:4px;">${escapeHtml(
+              isMarathi ? 'मतदान निकाल पत्रक' : 'Poll Result Sheet'
+            )}</div>
+          </div>
+        </div>
+
+        <div class="poll-box">
+          <h1 class="poll-title">${escapeHtml(poll.title || '')}</h1>
+          ${poll.description ? `<p class="poll-desc">${escapeHtml(poll.description)}</p>` : ''}
+          <div class="meta-row">
+            <span><strong>${isMarathi ? 'गट:' : 'Audience:'}</strong> ${escapeHtml(audienceLabel)}</span>
+            <span><strong>${isMarathi ? 'एकूण मते:' : 'Total Votes:'}</strong> ${totalVotes}</span>
+            <span><strong>${isMarathi ? 'अंतिम वेळ:' : 'Closes:'}</strong> ${escapeHtml(
+              poll.closes_at ? formatDateShort(poll.closes_at) : '-'
+            )}</span>
+          </div>
+        </div>
+
+        <h3 class="sec-title">${escapeHtml(isMarathi ? 'पर्यायनिहाय निकाल' : 'Option Summary')}</h3>
+        <table class="poll-table">
+          <thead>
+            <tr>
+              <th style="width:44px; text-align:center;">#</th>
+              <th>${escapeHtml(isMarathi ? 'पर्याय' : 'Option')}</th>
+              <th style="width:80px; text-align:center;">${escapeHtml(isMarathi ? 'मते' : 'Votes')}</th>
+              <th style="width:190px;">${escapeHtml(isMarathi ? 'टक्केवारी' : 'Share')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${optionRowsHtml}
+          </tbody>
+        </table>
+
+        ${votersSectionHtml}
+
+        <div class="footer">
+          <span>Date &amp; Time: ${escapeHtml(timestamp)} &nbsp;&bull;&nbsp; Printed by: ${escapeHtml(
+            printedBy
+          )} &nbsp;&bull;&nbsp; Scope: Poll Result</span>
+          <span>Kokan Vaibhav Digital Society App</span>
+        </div>
+      </body>
+    </html>
+  `);
+
+  win.document.close();
+  win.focus();
+  setTimeout(() => {
+    win.print();
+    win.close();
+  }, 350);
+  return true;
+}
+

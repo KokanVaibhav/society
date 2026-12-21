@@ -11,6 +11,7 @@ export const MODULE_CONFIG = {
   dashboard:    { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'] },
   my_dues:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'] },
   notices:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'], approve: ['Admin', 'Superadmin'] },
+  polls:        { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'], approve: ['Admin', 'Superadmin'] },
   helpdesk:     { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'], approve: ['Admin', 'Superadmin'] },
   directory:    { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Admin', 'Superadmin'] },
   profile:      { view: ['Users', 'Members', 'Admin', 'Superadmin'], edit: ['Users', 'Members', 'Admin', 'Superadmin'] },

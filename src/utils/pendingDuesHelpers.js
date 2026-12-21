@@ -43,6 +43,25 @@ function normalizeCategoryKey(category) {
   return 'OTHER';
 }
 
+function extractRawPhone(source = {}) {
+  return (
+    source?.mobile ||
+    source?.phone ||
+    source?.owner_mobile ||
+    source?.ownerPhone ||
+    source?.contact_no ||
+    ''
+  );
+}
+
+export function normalizeWhatsAppPhone(rawPhone = '') {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.startsWith('0') && digits.length === 11) return `91${digits.slice(1)}`;
+  return digits;
+}
+
 /**
  * Computes overall + category-wise pending summary (NOC, Annual Fee, Pujechi Fee)
  */
@@ -90,6 +109,7 @@ export function groupDuesByFlat(rows = []) {
     if (amount <= 0 && String(item.status || '').toLowerCase() === 'paid') return;
 
     const floorMeta = getFloorMeta(flatNo);
+    const phone = extractRawPhone(item);
 
     if (!map.has(flatNo)) {
       map.set(flatNo, {
@@ -99,7 +119,8 @@ export function groupDuesByFlat(rows = []) {
         floorLabelMr: floorMeta.labelMr,
         floorOrder: floorMeta.order,
         ownerName: item.owner_name || item.member_name || '',
-        mobile: item.mobile || item.phone || item.owner_mobile || '',
+        mobile: phone,
+        email: item.email || item.owner_email || '',
         userId: item.user_id || null,
         totalPending: 0,
         itemCount: 0,
@@ -124,8 +145,11 @@ export function groupDuesByFlat(rows = []) {
     if (!entry.ownerName && (item.owner_name || item.member_name)) {
       entry.ownerName = item.owner_name || item.member_name;
     }
-    if (!entry.mobile && (item.mobile || item.phone || item.owner_mobile)) {
-      entry.mobile = item.mobile || item.phone || item.owner_mobile;
+    if (!entry.mobile && phone) {
+      entry.mobile = phone;
+    }
+    if (!entry.email && (item.email || item.owner_email)) {
+      entry.email = item.email || item.owner_email;
     }
     if (!entry.userId && item.user_id) {
       entry.userId = item.user_id;
@@ -174,8 +198,16 @@ export function groupDuesByFloor(flatGroups = []) {
     }));
 }
 
-export function buildFlatWhatsAppMessage(flatGroup, societyName = 'Kokan Vaibhav Society') {
+export function buildFlatWhatsAppMessage(
+  flatGroup,
+  societyNameOrMarathi = 'Kokan Vaibhav Society'
+) {
   if (!flatGroup) return '';
+
+  const societyName =
+    typeof societyNameOrMarathi === 'string' && societyNameOrMarathi.trim()
+      ? societyNameOrMarathi.trim()
+      : 'Kokan Vaibhav Society';
 
   const lines = [
     `*${societyName}*`,
@@ -185,7 +217,9 @@ export function buildFlatWhatsAppMessage(flatGroup, societyName = 'Kokan Vaibhav
   ];
 
   flatGroup.items.forEach((it, idx) => {
-    lines.push(`${idx + 1}. ${it.title} — *₹${Number(it.amount).toLocaleString('en-IN')}* (${it.status})`);
+    lines.push(
+      `${idx + 1}. ${it.title} — *₹${Number(it.amount).toLocaleString('en-IN')}* (${it.status})`
+    );
   });
 
   lines.push('');
@@ -197,8 +231,7 @@ export function buildFlatWhatsAppMessage(flatGroup, societyName = 'Kokan Vaibhav
 
 export function openWhatsAppWithDues(flatGroup, societyName) {
   const text = buildFlatWhatsAppMessage(flatGroup, societyName);
-  const cleanPhone = String(flatGroup?.mobile || '').replace(/[^0-9]/g, '');
-  const phoneWithCode = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+  const phoneWithCode = normalizeWhatsAppPhone(extractRawPhone(flatGroup));
 
   const url = phoneWithCode
     ? `https://wa.me/${phoneWithCode}?text=${encodeURIComponent(text)}`

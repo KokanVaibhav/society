@@ -11,22 +11,34 @@ function buildFlatCandidates(rawFlat) {
   ).map((v) => v.toLowerCase());
 }
 
+function isIosOrIpadOs() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const classicIos = /iPad|iPhone|iPod/.test(ua);
+  const ipadOsDesktopMode =
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  return classicIos || ipadOsDesktopMode;
+}
+
 /**
  * Detects whether the current device is mobile or desktop.
  */
 export function detectDeviceType() {
   if (typeof navigator === 'undefined') return 'desktop';
+
+  if (typeof navigator.userAgentData?.mobile === 'boolean') {
+    return navigator.userAgentData.mobile ? 'mobile' : 'desktop';
+  }
+
+  if (isIosOrIpadOs()) return 'mobile';
+
   const ua = navigator.userAgent || '';
   const isMobileUa =
     /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
       ua
     );
-  const isSmallScreen =
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(max-width: 768px)').matches;
 
-  return isMobileUa || isSmallScreen ? 'mobile' : 'desktop';
+  return isMobileUa ? 'mobile' : 'desktop';
 }
 
 /**
@@ -39,7 +51,7 @@ export function buildDeviceLabel() {
   const ua = navigator.userAgent || '';
   let osName = 'Device';
   if (/Android/i.test(ua)) osName = 'Android';
-  else if (/iPhone|iPad|iPod/i.test(ua)) osName = 'iOS';
+  else if (isIosOrIpadOs()) osName = 'iOS';
   else if (/Windows/i.test(ua)) osName = 'Windows';
   else if (/Mac OS X|Macintosh/i.test(ua)) osName = 'Mac';
   else if (/Linux/i.test(ua)) osName = 'Linux';

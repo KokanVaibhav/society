@@ -29,10 +29,12 @@ export function AuthProvider({ children }) {
   const [activeFlat, setActiveFlatState] = useState('');
   const [viewAllFlats, setViewAllFlatsState] = useState(false);
   const [rolePermissionsMap, setRolePermissionsMap] = useState({});
+  const [authError, setAuthError] = useState('');
   const [loading, setLoading] = useState(true);
 
   const currentUserIdRef = useRef(null);
   const hasHydratedRef = useRef(false);
+  const hydrationSeqRef = useRef(0);
 
   const refreshPermissions = useCallback(async () => {
     const { data, error } = await supabase.from('role_permissions').select('*');
@@ -42,75 +44,108 @@ export function AuthProvider({ children }) {
     setRolePermissionsMap(buildPermissionsMap(data));
   }, []);
 
-  const loadUserHydration = useCallback(async (authSession, { silent = false } = {}) => {
-    const nextUserId = authSession?.user?.id || null;
-    const isSameUserAfterHydration =
-      Boolean(nextUserId) &&
-      currentUserIdRef.current === nextUserId &&
-      hasHydratedRef.current;
-
-    if (!silent && !isSameUserAfterHydration) {
-      setLoading(true);
-    }
-
-    if (!authSession?.user) {
-      currentUserIdRef.current = null;
-      hasHydratedRef.current = false;
-      setSession(null);
-      setProfile(null);
-      setFlats([]);
-      setActiveFlatState('');
-      setViewAllFlatsState(false);
-      setRolePermissionsMap({});
-      setLoading(false);
-      return;
-    }
-
-    setSession(authSession);
-
-    const { data: prof } = await supabase
-      .from('user_profiles')
-      .select('id, email, full_name, mobile, global_role, status')
-      .eq('id', authSession.user.id)
-      .single();
-
-    if (!prof || String(prof.status).toLowerCase() !== 'active') {
-      currentUserIdRef.current = null;
-      hasHydratedRef.current = false;
-      await supabase.auth.signOut();
-      setSession(null);
-      setProfile(null);
-      setFlats([]);
-      setActiveFlatState('');
-      setViewAllFlatsState(false);
-      setRolePermissionsMap({});
-      setLoading(false);
-      return;
-    }
-
-    const [{ data: flatRows }, { data: permRows }] = await Promise.all([
-      supabase
-        .from('user_flats')
-        .select('flat_no, flat_role, occupancy, is_primary')
-        .eq('user_id', prof.id),
-      supabase.from('role_permissions').select('*'),
-    ]);
-
-    const list = flatRows || [];
-    const savedFlat = localStorage.getItem(FLAT_STORAGE_KEY);
-    const primaryFlat = list.find((f) => f.is_primary)?.flat_no || list[0]?.flat_no || '';
-    const chosenFlat = list.some((f) => f.flat_no === savedFlat) ? savedFlat : primaryFlat;
-
-    currentUserIdRef.current = prof.id;
-    hasHydratedRef.current = true;
-
-    setProfile(prof);
-    setFlats(list);
-    setActiveFlatState((prev) => (isSameUserAfterHydration && prev ? prev : chosenFlat));
-    setRolePermissionsMap(buildPermissionsMap(permRows));
-    if (chosenFlat) localStorage.setItem(FLAT_STORAGE_KEY, chosenFlat);
-    setLoading(false);
+  const clearAuthState = useCallback(() => {
+    currentUserIdRef.current = null;
+    hasHydratedRef.current = false;
+    setSession(null);
+    setProfile(null);
+    setFlats([]);
+    setActiveFlatState('');
+    setViewAllFlatsState(false);
+    setRolePermissionsMap({});
   }, []);
+
+  const loadUserHydration = useCallback(
+    async (authSession, { silent = false } = {}) => {
+      const seq = ++hydrationSeqRef.current;
+      const nextUserId = authSession?.user?.id || null;
+      const isSameUserAfterHydration =
+        Boolean(nextUserId) &&
+        currentUserIdRef.current === nextUserId &&
+        hasHydratedRef.current;
+
+      if (!silent && !isSameUserAfterHydration) {
+        setLoading(true);
+      }
+
+      if (!authSession?.user) {
+        if (seq !== hydrationSeqRef.current) return;
+        clearAuthState();
+        setLoading(false);
+        return;
+      }
+
+      setAuthError('');
+      setSession(authSession);
+
+      // 1) Match profile by auth UID first
+      let { data: prof } = await supabase
+        .from('user_profiles')
+        .select('id, email, full_name, mobile, global_role, status')
+        .eq('id', authSession.user.id)
+        .maybeSingle();
+
+      // 2) Fallback: match by verified email (e.g., pre-created member signing in with Google)
+      const userEmail = String(authSession.user.email || '').trim().toLowerCase();
+      if (!prof && userEmail) {
+        const { data: emailProf } = await supabase
+          .from('user_profiles')
+          .select('id, email, full_name, mobile, global_role, status')
+          .ilike('email', userEmail)
+          .maybeSingle();
+        prof = emailProf || null;
+      }
+
+      if (seq !== hydrationSeqRef.current) return;
+
+      if (!prof || String(prof.status || '').toLowerCase() !== 'active') {
+        clearAuthState();
+        setAuthError(
+          'तुमचा ईमेल सोसायटी नोंदणीत आढळला नाही किंवा खाते सक्रिय नाही. कृपया प्रशासनाशी संपर्क साधा.'
+        );
+        await supabase.auth.signOut();
+        setLoading(false);
+        return;
+      }
+
+      // 3) Verify flat assignment (only registered members with a flat can enter)
+      const [{ data: flatRows }, { data: permRows }] = await Promise.all([
+        supabase
+          .from('user_flats')
+          .select('flat_no, flat_role, occupancy, is_primary')
+          .eq('user_id', prof.id),
+        supabase.from('role_permissions').select('*'),
+      ]);
+
+      if (seq !== hydrationSeqRef.current) return;
+
+      const list = Array.isArray(flatRows) ? flatRows : [];
+      if (list.length === 0) {
+        clearAuthState();
+        setAuthError(
+          'तुमच्या खात्याला कोणताही फ्लॅट/रूम जोडलेला नाही. लॉगिनसाठी कमिटी/ॲडमिनशी संपर्क साधा.'
+        );
+        await supabase.auth.signOut();
+        setLoading(false);
+        return;
+      }
+
+      const savedFlat = localStorage.getItem(FLAT_STORAGE_KEY);
+      const primaryFlat = list.find((f) => f.is_primary)?.flat_no || list[0]?.flat_no || '';
+      const chosenFlat = list.some((f) => f.flat_no === savedFlat) ? savedFlat : primaryFlat;
+
+      currentUserIdRef.current = prof.id;
+      hasHydratedRef.current = true;
+
+      setProfile(prof);
+      setFlats(list);
+      setActiveFlatState((prev) => (isSameUserAfterHydration && prev ? prev : chosenFlat));
+      setRolePermissionsMap(buildPermissionsMap(permRows));
+      if (chosenFlat) localStorage.setItem(FLAT_STORAGE_KEY, chosenFlat);
+      setLoading(false);
+    },
+    [clearAuthState]
+  );
 
   useEffect(() => {
     supabase.auth
@@ -162,9 +197,13 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     localStorage.removeItem(FLAT_STORAGE_KEY);
-    setViewAllFlatsState(false);
-    setRolePermissionsMap({});
+    setAuthError('');
+    clearAuthState();
     await supabase.auth.signOut();
+  }, [clearAuthState]);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError('');
   }, []);
 
   const activeRole = useMemo(() => {
@@ -193,10 +232,12 @@ export function AuthProvider({ children }) {
       viewAllFlats: effectiveViewAllFlats,
       activeRole,
       rolePermissionsMap,
+      authError,
       loading,
       setActiveFlat,
       setViewAllFlats,
       logout,
+      clearAuthError,
       refreshUser,
       refreshPermissions,
     }),
@@ -208,10 +249,12 @@ export function AuthProvider({ children }) {
       effectiveViewAllFlats,
       activeRole,
       rolePermissionsMap,
+      authError,
       loading,
       setActiveFlat,
       setViewAllFlats,
       logout,
+      clearAuthError,
       refreshUser,
       refreshPermissions,
     ]

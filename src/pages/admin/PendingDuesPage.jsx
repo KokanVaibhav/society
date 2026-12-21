@@ -17,13 +17,49 @@ import PendingDuesSummaryStrip from '../../components/dues/PendingDuesSummaryStr
 import PendingDuesFlatSection from '../../components/dues/PendingDuesFlatSection';
 import PendingDuesFloorSection from '../../components/dues/PendingDuesFloorSection';
 
-import { showError, showSuccess, showWarning } from '../../utils/alert';
-
+import { confirmAction, showError, showSuccess, showWarning } from '../../utils/alert';
 import { sendTemplatedEmailViaScript } from '../../utils/directDriveUpload';
 
+const EMAIL_LOG_STORAGE_KEY = 'kv_dues_email_sent_v1';
+const COOLDOWN_MS = 1000 * 60 * 60 * 24; // 24 hours
+
+function buildFlatKeys(rawFlat) {
+  const clean = String(rawFlat || '').trim().toUpperCase();
+  if (!clean) return [];
+  const keys = new Set([clean]);
+  const num = Number(clean.replace(/[^0-9]/g, ''));
+  if (Number.isFinite(num) && num > 0) {
+    keys.add(String(num));
+    keys.add(String(num).padStart(3, '0'));
+  }
+  return Array.from(keys);
+}
+
+function readLocalEmailLogs() {
+  try {
+    const raw = localStorage.getItem(EMAIL_LOG_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalEmailLog(flatNo, isoDate) {
+  try {
+    const current = readLocalEmailLogs();
+    const keys = buildFlatKeys(flatNo);
+    keys.forEach((k) => {
+      current[k] = isoDate;
+    });
+    localStorage.setItem(EMAIL_LOG_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export default function PendingDuesPage() {
-  const { user, profile, activeRole } = useAuth();
+  const { profile, activeRole } = useAuth();
   const { isMarathi } = useLanguage();
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v));
 
@@ -31,6 +67,8 @@ export default function PendingDuesPage() {
     isSuperadminRole(activeRole) || isSuperadminRole(profile?.global_role);
 
   const [rawRows, setRawRows] = useState([]);
+  const [lastAppMap, setLastAppMap] = useState({});
+  const [lastEmailMap, setLastEmailMap] = useState(() => readLocalEmailLogs());
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState('FLAT'); // 'FLAT' | 'FLOOR'
   const [search, setSearch] = useState('');
@@ -39,14 +77,34 @@ export default function PendingDuesPage() {
   const loadPendingDues = useCallback(async () => {
     setLoading(true);
 
-    const { data, error } = await supabase
-      .from('society_accounts')
-      .select(
-        'id, invoice_no, year, payment_year, type, category, flat_no, amount, date, status, mode, description, note, created_at'
-      )
-      .eq('type', 'Income')
-      .neq('status', 'Paid')
-      .order('date', { ascending: true });
+    const [
+      { data, error },
+      { data: flatLinks },
+      { data: profiles },
+      { data: notifRows },
+    ] = await Promise.all([
+      supabase
+        .from('society_accounts')
+        .select(
+          'id, invoice_no, year, payment_year, type, category, flat_no, amount, date, status, mode, description, note, created_at'
+        )
+        .eq('type', 'Income')
+        .neq('status', 'Paid')
+        .order('date', { ascending: true }),
+      supabase
+        .from('user_flats')
+        .select('flat_no, user_id, occupancy, is_primary'),
+      supabase
+        .from('user_profiles')
+        .select('id, full_name, mobile, email, status'),
+      supabase
+        .from('notifications')
+        .select('target_type, target_value, category, created_at')
+        .eq('target_type', 'FLAT')
+        .eq('category', 'dues')
+        .order('created_at', { ascending: false })
+        .limit(300),
+    ]);
 
     setLoading(false);
     if (error) {
@@ -54,15 +112,66 @@ export default function PendingDuesPage() {
       return;
     }
 
-    const normalized = (Array.isArray(data) ? data : []).map((row) => ({
-      ...row,
-      title: row.description
-        ? `${row.category || 'Due'} — ${row.description}`
-        : `${row.category || 'Due'}${row.year ? ` (${row.year})` : ''}`,
-      amount: Number(row.amount || 0),
-      status: row.status || 'Pending',
-      due_date: row.date || row.created_at || null,
-    }));
+    const appTimestamps = {};
+    (Array.isArray(notifRows) ? notifRows : []).forEach((n) => {
+      const keys = buildFlatKeys(n.target_value);
+      keys.forEach((k) => {
+        if (!appTimestamps[k] || new Date(n.created_at) > new Date(appTimestamps[k])) {
+          appTimestamps[k] = n.created_at;
+        }
+      });
+    });
+    setLastAppMap(appTimestamps);
+
+    const profileById = new Map(
+      (Array.isArray(profiles) ? profiles : []).map((p) => [String(p.id), p])
+    );
+
+    const sortedLinks = (Array.isArray(flatLinks) ? flatLinks : []).sort((a, b) => {
+      const scoreA =
+        (a.is_primary ? 2 : 0) +
+        (String(a.occupancy || '').toLowerCase() === 'owner' ? 1 : 0);
+      const scoreB =
+        (b.is_primary ? 2 : 0) +
+        (String(b.occupancy || '').toLowerCase() === 'owner' ? 1 : 0);
+      return scoreB - scoreA;
+    });
+
+    const contactByFlatKey = new Map();
+    sortedLinks.forEach((link) => {
+      const prof = profileById.get(String(link.user_id || ''));
+      if (!prof) return;
+      const keys = buildFlatKeys(link.flat_no);
+      keys.forEach((k) => {
+        const existing = contactByFlatKey.get(k);
+        contactByFlatKey.set(k, {
+          user_id: existing?.user_id || link.user_id || null,
+          owner_name: existing?.owner_name || prof.full_name || '',
+          mobile: existing?.mobile || prof.mobile || '',
+          email: existing?.email || prof.email || '',
+        });
+      });
+    });
+
+    const normalized = (Array.isArray(data) ? data : []).map((row) => {
+      const flatKeys = buildFlatKeys(row.flat_no);
+      const matchedContact =
+        flatKeys.map((k) => contactByFlatKey.get(k)).find(Boolean) || null;
+
+      return {
+        ...row,
+        title: row.description
+          ? `${row.category || 'Due'} — ${row.description}`
+          : `${row.category || 'Due'}${row.year ? ` (${row.year})` : ''}`,
+        amount: Number(row.amount || 0),
+        status: row.status || 'Pending',
+        due_date: row.date || row.created_at || null,
+        user_id: matchedContact?.user_id || null,
+        owner_name: matchedContact?.owner_name || '',
+        mobile: matchedContact?.mobile || '',
+        email: matchedContact?.email || '',
+      };
+    });
 
     setRawRows(normalized);
   }, [isMarathi]);
@@ -71,10 +180,8 @@ export default function PendingDuesPage() {
     loadPendingDues();
   }, [loadPendingDues]);
 
-  // Overall category summary across all pending dues
   const summary = useMemo(() => computeCategorySummary(rawRows), [rawRows]);
 
-  // Filtered rows by selected summary card category
   const categoryFilteredRows = useMemo(() => {
     if (categoryFilter === 'ALL') return rawRows;
     return rawRows.filter((row) => {
@@ -87,7 +194,22 @@ export default function PendingDuesPage() {
   }, [rawRows, categoryFilter]);
 
   const flatGroups = useMemo(() => {
-    const grouped = groupDuesByFlat(categoryFilteredRows);
+    const localEmails = readLocalEmailLogs();
+    const grouped = groupDuesByFlat(categoryFilteredRows).map((fg) => {
+      const keys = buildFlatKeys(fg.flatNo);
+      const lastAppNotifiedAt =
+        keys.map((k) => lastAppMap[k]).find(Boolean) || null;
+      const lastEmailSentAt =
+        keys.map((k) => lastEmailMap[k] || localEmails[k]).find(Boolean) || null;
+
+      return {
+        ...fg,
+        lastAppNotifiedAt,
+        lastEmailSentAt,
+        whatsappMessage: buildFlatWhatsAppMessage(fg, 'Kokan Vaibhav Society'),
+      };
+    });
+
     const q = search.trim().toLowerCase();
     if (!q) return grouped;
 
@@ -95,10 +217,11 @@ export default function PendingDuesPage() {
       (fg) =>
         fg.flatNo.toLowerCase().includes(q) ||
         String(fg.ownerName || '').toLowerCase().includes(q) ||
+        String(fg.mobile || '').toLowerCase().includes(q) ||
         fg.floorLabel.toLowerCase().includes(q) ||
         fg.items.some((it) => it.title.toLowerCase().includes(q))
     );
-  }, [categoryFilteredRows, search]);
+  }, [categoryFilteredRows, search, lastAppMap, lastEmailMap]);
 
   const floorGroups = useMemo(() => groupDuesByFloor(flatGroups), [flatGroups]);
 
@@ -111,9 +234,25 @@ export default function PendingDuesPage() {
     });
   };
 
-   const handleSendAppNotification = async (flatGroup) => {
+  const handleSendAppNotification = async (flatGroup) => {
     try {
       const cleanFlat = String(flatGroup.flatNo || '').trim();
+      const lastTs = flatGroup.lastAppNotifiedAt
+        ? new Date(flatGroup.lastAppNotifiedAt).getTime()
+        : 0;
+
+      if (lastTs && Date.now() - lastTs < COOLDOWN_MS) {
+        const ok = await confirmAction({
+          title: isMarathi ? '२४ तासांत आधीच सूचना गेली आहे' : 'App alert already sent in 24h',
+          text: isMarathi
+            ? `खोली ${fmtNum(cleanFlat)} ला नुकतीच ॲप सूचना पाठवली आहे. पुन्हा पाठवायची का?`
+            : `An app notification was already sent to Flat ${cleanFlat} recently. Send again?`,
+          confirmText: isMarathi ? 'हो, पाठवा' : 'Send Again',
+          cancelText: isMarathi ? 'रद्द करा' : 'Cancel',
+        });
+        if (!ok) return;
+      }
+
       const categoryNames = Array.from(
         new Set((flatGroup.items || []).map((it) => it.category).filter(Boolean))
       ).join(', ');
@@ -127,6 +266,7 @@ export default function PendingDuesPage() {
         ? `${amtText} रक्कम प्रलंबित आहे. तपशील पाहण्यासाठी My Dues उघडा.`
         : `${amtText} amount is pending. Open My Dues to view details.`;
 
+      const nowIso = new Date().toISOString();
       const refKey = `dues_flat_${cleanFlat}_${Date.now()}`;
 
       const { error } = await supabase.from('notifications').insert({
@@ -144,6 +284,14 @@ export default function PendingDuesPage() {
         return;
       }
 
+      setLastAppMap((prev) => {
+        const next = { ...prev };
+        buildFlatKeys(cleanFlat).forEach((k) => {
+          next[k] = nowIso;
+        });
+        return next;
+      });
+
       showSuccess(
         isMarathi
           ? `खोली ${fmtNum(cleanFlat)} ला अ‍ॅप सूचना पाठवली`
@@ -154,16 +302,30 @@ export default function PendingDuesPage() {
     }
   };
 
-
-    const handleSendSuperadminEmail = async (flatGroup) => {
+  const handleSendSuperadminEmail = async (flatGroup) => {
     if (!isSuperadmin) return;
 
     try {
       const cleanFlat = String(flatGroup.flatNo || '').trim();
+      const lastEmailTs = flatGroup.lastEmailSentAt
+        ? new Date(flatGroup.lastEmailSentAt).getTime()
+        : 0;
+
+      if (lastEmailTs && Date.now() - lastEmailTs < COOLDOWN_MS) {
+        const ok = await confirmAction({
+          title: isMarathi ? '२४ तासांत आधीच ईमेल गेला आहे' : 'Email already sent in 24h',
+          text: isMarathi
+            ? `खोली ${fmtNum(cleanFlat)} ला आधीच रिमाइंडर ईमेल पाठवला आहे (दैनिक मर्यादा जपण्यासाठी). पुन्हा पाठवायचा का?`
+            : `A reminder email was already sent to Flat ${cleanFlat} within 24 hours. Send again?`,
+          confirmText: isMarathi ? 'हो, पाठवा' : 'Send Again',
+          cancelText: isMarathi ? 'रद्द करा' : 'Cancel',
+        });
+        if (!ok) return;
+      }
+
       let recipientEmail = String(flatGroup.email || '').trim();
       let ownerName = flatGroup.ownerName || 'Member';
 
-      // 1) Find user_id from user_flats (prefer primary / Owner)
       if (!recipientEmail) {
         const { data: flatLinks, error: linkErr } = await supabase
           .from('user_flats')
@@ -173,14 +335,17 @@ export default function PendingDuesPage() {
         if (linkErr) throw new Error(linkErr.message);
 
         const sortedLinks = (Array.isArray(flatLinks) ? flatLinks : []).sort((a, b) => {
-          const scoreA = (a.is_primary ? 2 : 0) + (String(a.occupancy).toLowerCase() === 'owner' ? 1 : 0);
-          const scoreB = (b.is_primary ? 2 : 0) + (String(b.occupancy).toLowerCase() === 'owner' ? 1 : 0);
+          const scoreA =
+            (a.is_primary ? 2 : 0) +
+            (String(a.occupancy).toLowerCase() === 'owner' ? 1 : 0);
+          const scoreB =
+            (b.is_primary ? 2 : 0) +
+            (String(b.occupancy).toLowerCase() === 'owner' ? 1 : 0);
           return scoreB - scoreA;
         });
 
         const userIds = sortedLinks.map((l) => l.user_id).filter(Boolean);
 
-        // 2) Fetch email & full_name from user_profiles
         if (userIds.length > 0) {
           const { data: profiles, error: profErr } = await supabase
             .from('user_profiles')
@@ -192,7 +357,11 @@ export default function PendingDuesPage() {
 
           const matchedProfile =
             userIds
-              .map((uid) => (profiles || []).find((p) => p.id === uid && String(p.email || '').includes('@')))
+              .map((uid) =>
+                (profiles || []).find(
+                  (p) => p.id === uid && String(p.email || '').includes('@')
+                )
+              )
               .find(Boolean) || null;
 
           if (matchedProfile) {
@@ -202,7 +371,6 @@ export default function PendingDuesPage() {
         }
       }
 
-      // 3) No window.prompt — show SweetAlert warning if missing
       if (!recipientEmail || !recipientEmail.includes('@')) {
         showWarning(
           isMarathi ? 'ईमेल सापडला नाही' : 'Email Not Found',
@@ -215,7 +383,8 @@ export default function PendingDuesPage() {
 
       const rowsHtml = (flatGroup.items || [])
         .map(
-          (it) => `<tr>
+          (it) =>
+            `<tr>
             <td style="padding:8px;border:1px solid #cbd5e1;">${it.title}</td>
             <td style="padding:8px;border:1px solid #cbd5e1;">${it.status}</td>
             <td style="padding:8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;">₹${Number(it.amount || 0).toLocaleString('en-IN')}</td>
@@ -224,7 +393,10 @@ export default function PendingDuesPage() {
         .join('');
 
       const detailsList = (flatGroup.items || [])
-        .map((it, idx) => `${idx + 1}. ${it.title} — ₹${Number(it.amount || 0).toLocaleString('en-IN')} (${it.status})`)
+        .map(
+          (it, idx) =>
+            `${idx + 1}. ${it.title} — ₹${Number(it.amount || 0).toLocaleString('en-IN')} (${it.status})`
+        )
         .join('\n');
 
       await sendTemplatedEmailViaScript({
@@ -241,6 +413,16 @@ export default function PendingDuesPage() {
         },
       });
 
+      const nowIso = new Date().toISOString();
+      writeLocalEmailLog(cleanFlat, nowIso);
+      setLastEmailMap((prev) => {
+        const next = { ...prev };
+        buildFlatKeys(cleanFlat).forEach((k) => {
+          next[k] = nowIso;
+        });
+        return next;
+      });
+
       showSuccess(
         isMarathi ? 'ईमेल पाठवला गेला' : 'Email Sent',
         `${recipientEmail} (Flat ${cleanFlat})`
@@ -252,8 +434,6 @@ export default function PendingDuesPage() {
       );
     }
   };
-
-
 
   return (
     <div className="space-y-2.5 text-xs">

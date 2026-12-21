@@ -1,5 +1,5 @@
 // src/components/notifications/NotificationBell.jsx
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellRing, CheckCheck, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -20,6 +20,14 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
   const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' | 'UNREAD'
   const [enablingPush, setEnablingPush] = useState(false);
 
+  const onNavigateRef = useRef(onNavigate);
+  const refreshRef = useRef(null);
+  const lastRegisteredTokenRef = useRef('');
+
+  useEffect(() => {
+    onNavigateRef.current = onNavigate;
+  }, [onNavigate]);
+
   const {
     notifications,
     readIds,
@@ -34,6 +42,10 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
   } = useNotifications({ onNavigate });
 
   useEffect(() => {
+    refreshRef.current = refreshNotifications;
+  }, [refreshNotifications]);
+
+  useEffect(() => {
     if (typeof onLatestChange === 'function') {
       onLatestChange(notifications[0] || null);
     }
@@ -42,8 +54,10 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
   // Foreground FCM message listener (when app is open)
   useEffect(() => {
     let unsubscribe = () => {};
+    let active = true;
 
     listenForegroundMessages((payload) => {
+      if (!active) return;
       const title =
         payload?.notification?.title ||
         payload?.data?.title ||
@@ -51,34 +65,50 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
       const body = payload?.notification?.body || payload?.data?.body || '';
       const routeTo = payload?.data?.route_to || payload?.data?.routeTo || '/';
 
-      refreshNotifications();
+      refreshRef.current?.();
       showBrowserAlert({
         title,
         body,
         tag: payload?.data?.notification_id || 'fcm-fg',
         onClick: () => {
-          if (typeof onNavigate === 'function') {
-            onNavigate(routeTo);
+          if (typeof onNavigateRef.current === 'function') {
+            onNavigateRef.current(routeTo);
           }
         },
       });
     }).then((unsub) => {
+      if (!active) {
+        if (typeof unsub === 'function') unsub();
+        return;
+      }
       if (typeof unsub === 'function') unsubscribe = unsub;
     });
 
-    return () => unsubscribe();
-  }, [onNavigate, refreshNotifications]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   // If permission is already granted, silently refresh/register FCM token for this device
   useEffect(() => {
     if (!user?.id || permissionStatus !== 'granted') return;
     if (!hasFirebaseMessagingConfig()) return;
 
+    let cancelled = false;
     requestFcmDeviceToken()
       .then((token) => {
-        if (token) registerDeviceToken(token);
+        if (cancelled || !token) return;
+        const key = `${user.id}:${token}`;
+        if (lastRegisteredTokenRef.current === key) return;
+        lastRegisteredTokenRef.current = key;
+        registerDeviceToken(token);
       })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [user?.id, permissionStatus, registerDeviceToken]);
 
   const visibleNotifications = useMemo(() => {
@@ -95,7 +125,10 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
       const status = await requestPermission();
       if (status === 'granted' && hasFirebaseMessagingConfig()) {
         const token = await requestFcmDeviceToken();
-        if (token) await registerDeviceToken(token);
+        if (token) {
+          lastRegisteredTokenRef.current = `${user?.id || ''}:${token}`;
+          await registerDeviceToken(token);
+        }
       }
     } finally {
       setEnablingPush(false);
@@ -106,8 +139,8 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
     if (!item) return;
     await markAsRead(item.id);
     setOpen(false);
-    if (typeof onNavigate === 'function' && item.route_to) {
-      onNavigate(item.route_to);
+    if (typeof onNavigateRef.current === 'function' && item.route_to) {
+      onNavigateRef.current(item.route_to);
     }
   };
 
@@ -128,7 +161,7 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-12 z-30 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-xl p-3 space-y-2 text-xs">
+        <div className="absolute right-0 top-12 z-30 w-80 sm:w-96 max-w-[calc(100vw-1rem)] rounded-2xl bg-white border border-slate-200 shadow-xl p-3 space-y-2 text-xs">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
             <span className="text-xs font-extrabold text-slate-800">
               {isMarathi ? 'सूचना व अलर्ट' : 'Notifications'}
@@ -203,6 +236,14 @@ export default function NotificationBell({ onNavigate, onLatestChange }) {
                 {isMarathi ? 'सुरू करा' : 'Enable'}
               </span>
             </button>
+          )}
+
+          {permissionStatus === 'denied' && (
+            <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-snug">
+              {isMarathi
+                ? 'सूचना ब्लॉक आहेत. Browser/App Settings मध्ये जाऊन Notifications Allow करा.'
+                : 'Notifications are blocked. Enable them in Browser/App Settings.'}
+            </div>
           )}
 
           <div className="space-y-1.5 max-h-64 overflow-y-auto">

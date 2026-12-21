@@ -1,6 +1,6 @@
 // src/pages/public/DashboardHome.jsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Megaphone,
@@ -24,10 +24,15 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePermission } from '../../hooks/usePermission';
 import { useSocietyDirectory } from '../../hooks/useSocietyDirectory';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
+import { buildPollResults, isPollClosed, normalizePollAudience } from '../../utils/pollHelpers';
+import { showError, showSuccess, showWarning } from '../../utils/alert';
 import TenantSelfSubmitCard from '../../components/rent/TenantSelfSubmitCard';
 import BloodDirectoryModal from '../../components/dashboard/BloodDirectoryModal';
 import VehicleSearchModal from '../../components/dashboard/VehicleSearchModal';
 import NotificationBell from '../../components/notifications/NotificationBell';
+import DashboardPollCard from '../../components/dashboard/DashboardPollCard';
+import DashboardBirthdayCard from '../../components/dashboard/DashboardBirthdayCard';
+import DashboardUniformCard from '../../components/dashboard/DashboardUniformCard';
 
 function buildFlatCandidates(rawFlat) {
   const clean = String(rawFlat || '').trim();
@@ -38,49 +43,18 @@ function buildFlatCandidates(rawFlat) {
   return Array.from(new Set([clean, asNum, asNum.padStart(3, '0')]));
 }
 
-function UniformCard({ item, fmtNum, onSelect }) {
-  const Icon = item.icon;
-  return (
-    <motion.button
-      type="button"
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.98 }}
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onSelect(item);
-      }}
-      className={`group relative w-full h-[64px] sm:h-[72px] rounded-2xl border bg-gradient-to-br ${item.surface} ${item.border} px-2 sm:px-3 py-1.5 sm:py-2 shadow-2xs hover:shadow-md transition-all flex items-center gap-1.5 sm:gap-2.5 text-left cursor-pointer overflow-hidden`}
-    >
-      {item.badgeCount > 0 && (
-        <span className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] sm:text-[10px] font-black tabular-nums flex items-center justify-center shadow-2xs">
-          {fmtNum(item.badgeCount)}
-        </span>
-      )}
-      {!item.badgeCount && item.tag && (
-        <span className="hidden sm:inline-flex absolute top-1.5 right-1.5 px-1.5 py-0.2 rounded-full bg-white/80 text-slate-600 text-[9px] font-extrabold border border-slate-200/70">
-          {item.tag}
-        </span>
-      )}
+function getTodayMonthDay() {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${mm}-${dd}`;
+}
 
-      <div
-        className={`w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 ${item.iconBg} group-hover:scale-105 transition-transform`}
-      >
-        <Icon className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
-      </div>
-
-      <div className="min-w-0 flex-1 pr-2 sm:pr-3">
-        <div className="text-[10px] sm:text-xs font-extrabold text-slate-900 leading-tight truncate">
-          {item.label}
-        </div>
-        {item.sub && (
-          <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 leading-tight truncate mt-0.5">
-            {item.sub}
-          </div>
-        )}
-      </div>
-    </motion.button>
-  );
+function matchesTodayBirthday(dateStr, todayMd) {
+  if (!dateStr) return false;
+  const parts = String(dateStr).slice(0, 10).split('-');
+  if (parts.length !== 3) return false;
+  return `${parts[1]}-${parts[2]}` === todayMd;
 }
 
 export default function DashboardHome() {
@@ -88,7 +62,6 @@ export default function DashboardHome() {
   const { isMarathi, t } = useLanguage();
   const { canView } = usePermission(activeRole);
   const navigate = useNavigate();
-  const location = useLocation();
 
   const [directoryModalOpen, setDirectoryModalOpen] = useState(false);
   const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
@@ -99,12 +72,22 @@ export default function DashboardHome() {
   const [loadingPending, setLoadingPending] = useState(false);
   const [userLeases, setUserLeases] = useState([]);
 
+  const [activePoll, setActivePoll] = useState(null);
+  const [pollOptions, setPollOptions] = useState([]);
+  const [pollVotes, setPollVotes] = useState([]);
+  const [votingOptId, setVotingOptId] = useState('');
+  const [birthdaysToday, setBirthdaysToday] = useState([]);
+
   const { directoryRecords, loadingDirectory } = useSocietyDirectory({ isMarathi });
 
   const displayName = profile?.full_name || (isMarathi ? 'सभासद' : 'Member');
   const actorName = profile?.full_name || user?.email || 'Member';
   const flatBadge = activeFlat ? (isMarathi ? toMarathiDigits(activeFlat) : activeFlat) : '-';
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : String(val));
+
+  const isCommitteeMember =
+    String(activeRole || '').toUpperCase() === 'SUPERADMIN' ||
+    String(profile?.member_type || '').toLowerCase() === 'committee';
 
   useEffect(() => {
     let active = true;
@@ -128,6 +111,107 @@ export default function DashboardHome() {
       active = false;
     };
   }, []);
+
+  const loadActivePoll = useCallback(async () => {
+    const { data: pollsData, error } = await supabase
+      .from('polls')
+      .select('*')
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    if (error || !Array.isArray(pollsData) || pollsData.length === 0) {
+      setActivePoll(null);
+      setPollOptions([]);
+      setPollVotes([]);
+      return;
+    }
+
+    const eligible = pollsData.find((p) => {
+      if (isPollClosed(p)) return false;
+      const aud = normalizePollAudience(p.audience);
+      return aud === 'ALL_RESIDENTS' || isCommitteeMember;
+    });
+
+    if (!eligible) {
+      setActivePoll(null);
+      setPollOptions([]);
+      setPollVotes([]);
+      return;
+    }
+
+    setActivePoll(eligible);
+
+    const [{ data: opts }, { data: votes }] = await Promise.all([
+      supabase
+        .from('poll_options')
+        .select('*')
+        .eq('poll_id', eligible.id)
+        .order('sort_order', { ascending: true }),
+      supabase.from('poll_votes').select('*').eq('poll_id', eligible.id),
+    ]);
+
+    setPollOptions(Array.isArray(opts) ? opts : []);
+    setPollVotes(Array.isArray(votes) ? votes : []);
+  }, [isCommitteeMember]);
+
+  useEffect(() => {
+    loadActivePoll();
+  }, [loadActivePoll]);
+
+  useEffect(() => {
+    let active = true;
+    const todayMd = getTodayMonthDay();
+
+    (async () => {
+      const [{ data: profilesData }, { data: familyData }, { data: flatsData }] =
+        await Promise.all([
+          supabase.from('user_profiles').select('id, full_name, birth_date, status'),
+          supabase.from('family_members').select('id, user_id, flat_no, name, dob, status'),
+          supabase.from('user_flats').select('user_id, flat_no, is_primary'),
+        ]);
+
+      if (!active) return;
+
+      const flatByUser = new Map();
+      (flatsData || []).forEach((f) => {
+        if (!flatByUser.has(f.user_id) || f.is_primary) {
+          flatByUser.set(f.user_id, f.flat_no);
+        }
+      });
+
+      const list = [];
+      (profilesData || []).forEach((p) => {
+        if (String(p.status || '').toLowerCase() === 'deleted') return;
+        if (matchesTodayBirthday(p.birth_date, todayMd)) {
+          list.push({
+            id: `u-${p.id}`,
+            name: p.full_name || (isMarathi ? 'सभासद' : 'Member'),
+            flatNo: flatByUser.get(p.id) || '',
+            tag: isMarathi ? 'मुख्य' : 'Member',
+          });
+        }
+      });
+
+      (familyData || []).forEach((m) => {
+        if (String(m.status || '').toLowerCase() === 'deleted') return;
+        if (matchesTodayBirthday(m.dob, todayMd)) {
+          list.push({
+            id: `f-${m.id}`,
+            name: m.name || (isMarathi ? 'कुटुंब सदस्य' : 'Family'),
+            flatNo: m.flat_no || flatByUser.get(m.user_id) || '',
+            tag: isMarathi ? 'कुटुंब' : 'Family',
+          });
+        }
+      });
+
+      setBirthdaysToday(list);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isMarathi]);
 
   const loadMyFlatLeases = useCallback(async () => {
     const allFlatCandidates = Array.from(
@@ -161,9 +245,7 @@ export default function DashboardHome() {
     (async () => {
       const targetFlats = activeFlat
         ? buildFlatCandidates(activeFlat)
-        : Array.from(
-            new Set((flats || []).flatMap((f) => buildFlatCandidates(f?.flat_no)))
-          );
+        : Array.from(new Set((flats || []).flatMap((f) => buildFlatCandidates(f?.flat_no))));
 
       if (targetFlats.length === 0) {
         if (active) setPendingAmount(0);
@@ -194,6 +276,69 @@ export default function DashboardHome() {
     };
   }, [activeFlat, flats]);
 
+  const myPollVote = useMemo(() => {
+    if (!activePoll) return null;
+    const isCommittee = normalizePollAudience(activePoll.audience) === 'COMMITTEE';
+    const cleanFlat = String(activeFlat || '').trim().toLowerCase();
+
+    return pollVotes.find((v) => {
+      if (!isCommittee && cleanFlat && v.voter_flat_no) {
+        return String(v.voter_flat_no).trim().toLowerCase() === cleanFlat;
+      }
+      return v.voter_user_id === user?.id;
+    });
+  }, [activePoll, pollVotes, activeFlat, user?.id]);
+
+  const pollResults = useMemo(
+    () => buildPollResults(pollOptions, pollVotes),
+    [pollOptions, pollVotes]
+  );
+
+  const handleDashboardVote = async (optionId) => {
+    if (!activePoll || !user?.id || isPollClosed(activePoll) || votingOptId) return;
+
+    const isCommittee = normalizePollAudience(activePoll.audience) === 'COMMITTEE';
+    const voterFlatNo = isCommittee ? null : activeFlat || null;
+
+    if (!isCommittee && !voterFlatNo) {
+      showWarning(
+        isMarathi ? 'रूम नंबर सापडला नाही' : 'Flat Missing',
+        isMarathi ? 'मतदानासाठी रूम/फ्लॅट मॅपिंग आवश्यक आहे.' : 'Active flat is required.'
+      );
+      return;
+    }
+
+    setVotingOptId(optionId);
+    try {
+      if (myPollVote?.id) {
+        if (myPollVote.option_id === optionId) return;
+        const { data, error } = await supabase
+          .from('poll_votes')
+          .update({ option_id: optionId })
+          .eq('id', myPollVote.id)
+          .select('id, option_id')
+          .single();
+        if (error) throw error;
+        if (!data) throw new Error('Vote update blocked by policy');
+        showSuccess(isMarathi ? 'तुमचे मत बदलले गेले!' : 'Vote updated!');
+      } else {
+        const { error } = await supabase.from('poll_votes').insert({
+          poll_id: activePoll.id,
+          option_id: optionId,
+          voter_user_id: user.id,
+          voter_flat_no: voterFlatNo,
+        });
+        if (error) throw error;
+        showSuccess(isMarathi ? 'तुमचे मत नोंदवले गेले!' : 'Vote recorded!');
+      }
+      await loadActivePoll();
+    } catch (err) {
+      showError(isMarathi ? 'मत नोंदवता आले नाही' : 'Vote failed', err?.message);
+    } finally {
+      setVotingOptId('');
+    }
+  };
+
   const isAdminUser =
     ['SUPERADMIN', 'ADMIN', 'TREASURER', 'COMMITTEE'].includes(
       String(activeRole || '').toUpperCase()
@@ -204,10 +349,8 @@ export default function DashboardHome() {
     canView('cashbook') ||
     canView('investments');
 
-  // 1. Management Cards in exact order: Accounts, Pending Dues, Rent & NOC, Cashbook, Investments
   const managementCards = useMemo(() => {
     if (!isAdminUser) return [];
-
     const list = [
       {
         id: 'mgmt_accounts',
@@ -276,7 +419,6 @@ export default function DashboardHome() {
     });
   }, [isAdminUser, canView, isMarathi, t, pendingAmount]);
 
-  // 2A. Public Cards - Member / Resident Services
   const memberServiceCards = useMemo(() => {
     const base = [
       {
@@ -349,9 +491,8 @@ export default function DashboardHome() {
     [memberServiceCards]
   );
 
-  // 2B. Public Cards - Common & Emergency Services (connected to /directory)
-  const commonServiceCards = useMemo(() => {
-    return [
+  const commonServiceCards = useMemo(
+    () => [
       {
         id: 'pub_blood',
         action: () => setDirectoryModalOpen(true),
@@ -385,10 +526,10 @@ export default function DashboardHome() {
         iconBg: 'bg-cyan-600 text-white',
         tag: isMarathi ? 'संपर्क' : 'Contacts',
       },
-    ];
-  }, [isMarathi]);
+    ],
+    [isMarathi]
+  );
 
-  // 3. Quick Cards (Horizontal strip)
   const horizontalCards = [
     {
       id: 'h1',
@@ -414,26 +555,12 @@ export default function DashboardHome() {
   ];
 
   const handleCardSelect = (item) => {
-    if (typeof item.action === 'function') {
-      item.action();
-      return;
-    }
-    if (item.to) {
-      navigate(item.to);
-    }
-  };
-
-  const handleLatestStripClick = () => {
-    if (latestNotification?.route_to) {
-      navigate(latestNotification.route_to);
-    } else {
-      navigate('/notices');
-    }
+    if (typeof item.action === 'function') return item.action();
+    if (item.to) navigate(item.to);
   };
 
   return (
     <div className="space-y-3 sm:space-y-4">
-      {/* Top Bar: Greeting + Notification Bell */}
       <div className="flex items-center justify-between gap-2 bg-white border border-slate-200/90 rounded-2xl px-3.5 py-2.5 shadow-2xs relative">
         <div className="min-w-0">
           <div className="text-[11px] font-semibold text-indigo-600">
@@ -450,10 +577,9 @@ export default function DashboardHome() {
         />
       </div>
 
-      {/* Latest Notice / Alert Strip with Count Badge */}
       <button
         type="button"
-        onClick={handleLatestStripClick}
+        onClick={() => navigate(latestNotification?.route_to || '/notices')}
         className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-xl sm:rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50/70 border border-amber-200/90 text-amber-950 hover:brightness-98 transition cursor-pointer"
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -461,11 +587,8 @@ export default function DashboardHome() {
             {isMarathi ? 'ताजी सूचना' : 'LATEST'}
           </span>
           <span className="text-xs font-bold truncate">
-            {latestNotification
-              ? latestNotification.title
-              : isMarathi
-              ? 'नवीन सूचना पाहण्यासाठी क्लिक करा'
-              : 'Tap to view society notices'}
+            {latestNotification?.title ||
+              (isMarathi ? 'नवीन सूचना पाहण्यासाठी क्लिक करा' : 'Tap to view society notices')}
           </span>
         </div>
 
@@ -479,14 +602,25 @@ export default function DashboardHome() {
         </div>
       </button>
 
-      {/* Rent Entry Action Prompt: Tenant Info & Agreement Upload */}
+      <DashboardBirthdayCard birthdays={birthdaysToday} isMarathi={isMarathi} fmtNum={fmtNum} />
+
+      <DashboardPollCard
+        poll={activePoll}
+        results={pollResults}
+        myVote={myPollVote}
+        votingOptId={votingOptId}
+        isMarathi={isMarathi}
+        fmtNum={fmtNum}
+        onVote={handleDashboardVote}
+        onOpenAll={() => navigate('/polls')}
+      />
+
       <TenantSelfSubmitCard
         leases={userLeases}
         actorName={actorName}
         onUpdated={loadMyFlatLeases}
       />
 
-      {/* Live Pending Amount Card from society_accounts */}
       <motion.button
         type="button"
         whileTap={{ scale: 0.99 }}
@@ -500,9 +634,7 @@ export default function DashboardHome() {
               : 'Pending Dues (Tap to pay & view history)'}
           </div>
           <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
-            {loadingPending
-              ? '...'
-              : formatINR(pendingAmount, { marathiDigits: isMarathi })}
+            {loadingPending ? '...' : formatINR(pendingAmount, { marathiDigits: isMarathi })}
           </div>
         </div>
         <div className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold flex items-center gap-1 shrink-0">
@@ -511,7 +643,6 @@ export default function DashboardHome() {
         </div>
       </motion.button>
 
-      {/* SECTION 1: Management Cards */}
       {managementCards.length > 0 && (
         <section className="space-y-2">
           <div className="flex items-center justify-between px-0.5">
@@ -522,10 +653,9 @@ export default function DashboardHome() {
               {fmtNum(managementCards.length)}
             </span>
           </div>
-
           <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-2">
             {managementCards.map((item) => (
-              <UniformCard
+              <DashboardUniformCard
                 key={item.id}
                 item={item}
                 fmtNum={fmtNum}
@@ -536,7 +666,6 @@ export default function DashboardHome() {
         </section>
       )}
 
-      {/* SECTION 2: Public Cards (Split into Member Services & Common/Emergency Services) */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between px-0.5">
           <h2 className="text-xs font-extrabold text-slate-800 tracking-wide">
@@ -544,16 +673,13 @@ export default function DashboardHome() {
           </h2>
         </div>
 
-        {/* 2A: Member / Resident Services */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-500 px-0.5">
             {isMarathi ? 'सभासद सेवा' : 'Member Services'}
           </div>
-
-          {/* Mobile: 3 per row, excludes My Dues & Helpdesk already in Bottom Nav */}
           <div className="grid grid-cols-3 gap-1.5 md:hidden">
             {mobileMemberCards.map((item) => (
-              <UniformCard
+              <DashboardUniformCard
                 key={item.id}
                 item={item}
                 fmtNum={fmtNum}
@@ -561,11 +687,9 @@ export default function DashboardHome() {
               />
             ))}
           </div>
-
-          {/* Desktop: includes My Dues & Helpdesk as well */}
           <div className="hidden md:grid md:grid-cols-3 lg:grid-cols-5 gap-2">
             {memberServiceCards.map((item) => (
-              <UniformCard
+              <DashboardUniformCard
                 key={`d-${item.id}`}
                 item={item}
                 fmtNum={fmtNum}
@@ -575,17 +699,15 @@ export default function DashboardHome() {
           </div>
         </div>
 
-        {/* 2B: Common & Emergency Services */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-500 px-0.5">
             {isMarathi
               ? 'सामान्य व आपत्कालीन सेवा (Blood, Vehicle, Directory)'
               : 'Common & Emergency (Blood, Vehicle, Directory)'}
           </div>
-
           <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {commonServiceCards.map((item) => (
-              <UniformCard
+              <DashboardUniformCard
                 key={item.id}
                 item={item}
                 fmtNum={fmtNum}
@@ -596,7 +718,6 @@ export default function DashboardHome() {
         </div>
       </section>
 
-      {/* SECTION 3: Quick Cards */}
       <section>
         <div className="text-xs font-extrabold text-slate-800 mb-2 px-0.5">
           {isMarathi ? 'जलद कार्ड्स (Quick Cards)' : 'Quick Cards'}

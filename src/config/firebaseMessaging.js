@@ -11,6 +11,9 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
+let inFlightTokenPromise = null;
+let cachedMessagingPromise = null;
+
 export function hasFirebaseMessagingConfig() {
   return Boolean(
     firebaseConfig.apiKey &&
@@ -25,40 +28,82 @@ export function getFirebaseAppInstance() {
   return getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 }
 
-export async function requestFcmDeviceToken() {
-  const supported = await isSupported().catch(() => false);
-  if (!supported) return null;
+async function getMessagingInstance() {
+  if (cachedMessagingPromise) return cachedMessagingPromise;
 
-  const app = getFirebaseAppInstance();
-  if (!app) return null;
+  cachedMessagingPromise = (async () => {
+    const supported = await isSupported().catch(() => false);
+    if (!supported) return null;
+
+    const app = getFirebaseAppInstance();
+    if (!app) return null;
+
+    try {
+      return getMessaging(app);
+    } catch {
+      return null;
+    }
+  })();
+
+  const instance = await cachedMessagingPromise;
+  if (!instance) cachedMessagingPromise = null;
+  return instance;
+}
+
+function buildMessagingServiceWorkerUrl() {
+  const swUrl = new URL('./firebase-messaging-sw.js', window.location.href);
+  swUrl.searchParams.set('apiKey', firebaseConfig.apiKey || '');
+  swUrl.searchParams.set('authDomain', firebaseConfig.authDomain || '');
+  swUrl.searchParams.set('projectId', firebaseConfig.projectId || '');
+  swUrl.searchParams.set('storageBucket', firebaseConfig.storageBucket || '');
+  swUrl.searchParams.set('messagingSenderId', firebaseConfig.messagingSenderId || '');
+  swUrl.searchParams.set('appId', firebaseConfig.appId || '');
+  return swUrl.toString();
+}
+
+export async function requestFcmDeviceToken() {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
 
   const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
-  if (!vapidKey) return null;
+  if (!vapidKey || !hasFirebaseMessagingConfig()) return null;
 
-  const swUrl = new URL('./firebase-messaging-sw.js', window.location.href);
-  swUrl.searchParams.set('apiKey', firebaseConfig.apiKey);
-  swUrl.searchParams.set('authDomain', firebaseConfig.authDomain || '');
-  swUrl.searchParams.set('projectId', firebaseConfig.projectId);
-  swUrl.searchParams.set('storageBucket', firebaseConfig.storageBucket || '');
-  swUrl.searchParams.set('messagingSenderId', firebaseConfig.messagingSenderId);
-  swUrl.searchParams.set('appId', firebaseConfig.appId);
+  if (inFlightTokenPromise) {
+    return inFlightTokenPromise;
+  }
 
-  const registration = await navigator.serviceWorker.register(swUrl.toString());
-  const messaging = getMessaging(app);
+  inFlightTokenPromise = (async () => {
+    const messaging = await getMessagingInstance();
+    if (!messaging) return null;
 
-  return getToken(messaging, {
-    vapidKey,
-    serviceWorkerRegistration: registration,
+    const swUrl = buildMessagingServiceWorkerUrl();
+    const registration = await navigator.serviceWorker.register(swUrl, {
+      updateViaCache: 'none',
+    });
+
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: registration,
+    });
+
+    return token || null;
+  })().finally(() => {
+    inFlightTokenPromise = null;
   });
+
+  return inFlightTokenPromise;
 }
 
 export async function listenForegroundMessages(callback) {
-  const supported = await isSupported().catch(() => false);
-  if (!supported) return () => {};
+  if (typeof callback !== 'function') return () => {};
 
-  const app = getFirebaseAppInstance();
-  if (!app) return () => {};
+  const messaging = await getMessagingInstance();
+  if (!messaging) return () => {};
 
-  const messaging = getMessaging(app);
-  return onMessage(messaging, callback);
+  try {
+    return onMessage(messaging, callback);
+  } catch {
+    return () => {};
+  }
 }

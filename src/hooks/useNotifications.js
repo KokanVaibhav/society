@@ -22,6 +22,24 @@ export function useNotifications({ onNavigate } = {}) {
 
   const seenIdsRef = useRef(new Set());
   const isInitialLoadRef = useRef(true);
+  const onNavigateRef = useRef(onNavigate);
+
+  useEffect(() => {
+    onNavigateRef.current = onNavigate;
+  }, [onNavigate]);
+
+  // Keep permissionStatus synced if user changes it from browser/app settings
+  useEffect(() => {
+    const syncPermission = () => {
+      setPermissionStatus(getNotificationPermissionStatus());
+    };
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
 
   const userScope = useMemo(
     () => ({
@@ -33,6 +51,11 @@ export function useNotifications({ onNavigate } = {}) {
     }),
     [user?.id, activeRole, activeFlat, profile?.flat_no, flats]
   );
+
+  const userScopeRef = useRef(userScope);
+  useEffect(() => {
+    userScopeRef.current = userScope;
+  }, [userScope]);
 
   const fetchAll = useCallback(async () => {
     if (!user?.id) {
@@ -59,7 +82,7 @@ export function useNotifications({ onNavigate } = {}) {
 
     if (!notifErr && Array.isArray(notifRows)) {
       const relevant = notifRows.filter((row) =>
-        isNotificationRelevantToUser(row, userScope)
+        isNotificationRelevantToUser(row, userScopeRef.current)
       );
       relevant.forEach((r) => seenIdsRef.current.add(r.id));
       setNotifications(relevant);
@@ -69,13 +92,13 @@ export function useNotifications({ onNavigate } = {}) {
     if (!readErr && Array.isArray(readRows)) {
       setReadIds(new Set(readRows.map((r) => r.notification_id)));
     }
-  }, [user?.id, userScope]);
+  }, [user?.id]);
 
   useEffect(() => {
     fetchAll();
-  }, [fetchAll]);
+  }, [fetchAll, userScope.activeFlat, userScope.activeRole]);
 
-  // Realtime updates for new notifications
+  // Realtime updates for new notifications (stable per user.id)
   useEffect(() => {
     if (!user?.id) return;
 
@@ -87,7 +110,7 @@ export function useNotifications({ onNavigate } = {}) {
         (payload) => {
           const incoming = payload?.new;
           if (!incoming || seenIdsRef.current.has(incoming.id)) return;
-          if (!isNotificationRelevantToUser(incoming, userScope)) return;
+          if (!isNotificationRelevantToUser(incoming, userScopeRef.current)) return;
 
           seenIdsRef.current.add(incoming.id);
           setNotifications((prev) => [incoming, ...prev].slice(0, 50));
@@ -98,8 +121,8 @@ export function useNotifications({ onNavigate } = {}) {
               body: incoming.body,
               tag: incoming.id,
               onClick: () => {
-                if (typeof onNavigate === 'function' && incoming.route_to) {
-                  onNavigate(incoming.route_to);
+                if (typeof onNavigateRef.current === 'function' && incoming.route_to) {
+                  onNavigateRef.current(incoming.route_to);
                 }
               },
             });
@@ -111,7 +134,7 @@ export function useNotifications({ onNavigate } = {}) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user?.id, userScope, onNavigate]);
+  }, [user?.id]);
 
   const markAsRead = useCallback(
     async (notificationId) => {
@@ -181,7 +204,7 @@ export function useNotifications({ onNavigate } = {}) {
       const cleanToken = String(fcmToken).trim();
       if (!cleanToken) return;
 
-      await supabase.from('user_device_tokens').upsert(
+      const { error } = await supabase.from('user_device_tokens').upsert(
         {
           user_id: user.id,
           flat_no: activeFlat || profile?.flat_no || null,
@@ -193,6 +216,10 @@ export function useNotifications({ onNavigate } = {}) {
         },
         { onConflict: 'fcm_token' }
       );
+
+      if (error) {
+        console.warn('registerDeviceToken failed:', error.message);
+      }
     },
     [user?.id, activeFlat, profile?.flat_no]
   );
@@ -200,11 +227,15 @@ export function useNotifications({ onNavigate } = {}) {
   const deactivateDeviceToken = useCallback(
     async (fcmToken) => {
       if (!user?.id || !fcmToken) return;
-      await supabase
+      const { error } = await supabase
         .from('user_device_tokens')
         .update({ is_active: false, last_seen_at: new Date().toISOString() })
         .eq('user_id', user.id)
         .eq('fcm_token', String(fcmToken).trim());
+
+      if (error) {
+        console.warn('deactivateDeviceToken failed:', error.message);
+      }
     },
     [user?.id]
   );

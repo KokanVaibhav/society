@@ -2,20 +2,37 @@
 import React, { useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Home, Menu, X, LogOut, Languages, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import {
+  ArrowLeft,
+  Home,
+  Menu,
+  X,
+  LogOut,
+  Languages,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Lock,
+  Globe,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { usePermission } from '../hooks/usePermission';
 import { useMobileBack } from '../hooks/useMobileBack';
+import { useAppLock } from '../hooks/useAppLock';
 import { MOBILE_PRIMARY_TABS, NAV_SECTIONS } from '../config/navigationConfig';
 import FlatSwitcher from '../components/common/FlatSwitcher';
+import AppLockModal from '../components/common/AppLockModal';
 
 export default function AppLayout() {
-  const { profile, activeRole, logout } = useAuth();
+  const { user, profile, activeRole, logout } = useAuth();
   const { lang, isMarathi, toggleLang, t } = useLanguage();
   const { canView } = usePermission(activeRole);
   const navigate = useNavigate();
   const location = useLocation();
+
+  const { hasPin, isLocked, hasBiometric, verifyPin, verifyBiometric, lockNow } = useAppLock(
+    user?.id
+  );
 
   const [collapsed, setCollapsed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -43,6 +60,11 @@ export default function AppLayout() {
     }
   };
 
+  const handleOpenWebsite = () => {
+    setMoreOpen(false);
+    navigate('/home');
+  };
+
   const handleLogout = async () => {
     setMoreOpen(false);
     await logout();
@@ -53,6 +75,16 @@ export default function AppLayout() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+      <AppLockModal
+        open={isLocked}
+        isMarathi={isMarathi}
+        userName={profile?.full_name || user?.email || ''}
+        hasBiometric={hasBiometric}
+        onUnlockPin={verifyPin}
+        onUnlockBiometric={verifyBiometric}
+        onLogout={handleLogout}
+      />
+
       {/* Desktop Collapsible Sidebar (No Scrollbar, Full Items Visible) */}
       <aside
         className={`hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200/90 z-20 transition-all duration-300 ${
@@ -75,7 +107,15 @@ export default function AppLayout() {
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
-            title={collapsed ? (isMarathi ? 'मेनू उघडा' : 'Expand menu') : isMarathi ? 'फक्त आयकॉन दाखवा' : 'Show icons only'}
+            title={
+              collapsed
+                ? isMarathi
+                  ? 'मेनू उघडा'
+                  : 'Expand menu'
+                : isMarathi
+                ? 'फक्त आयकॉन दाखवा'
+                : 'Show icons only'
+            }
             className="p-1.5 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
           >
             {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
@@ -101,7 +141,9 @@ export default function AppLayout() {
                       end={item.path === '/'}
                       title={collapsed ? label : undefined}
                       className={({ isActive }) =>
-                        `flex items-center ${collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-3 py-1.5'} rounded-xl text-xs font-semibold transition ${
+                        `flex items-center ${
+                          collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-3 py-1.5'
+                        } rounded-xl text-xs font-semibold transition ${
                           isActive
                             ? 'bg-indigo-600 text-white shadow-xs'
                             : 'text-slate-700 hover:bg-indigo-50/70 hover:text-indigo-700'
@@ -118,7 +160,17 @@ export default function AppLayout() {
           ))}
         </nav>
 
-        <div className="p-2.5 border-t border-slate-100 shrink-0">
+        <div className="p-2.5 border-t border-slate-100 shrink-0 space-y-1.5">
+          <button
+            type="button"
+            onClick={handleOpenWebsite}
+            title={collapsed ? (isMarathi ? 'वेबसाइट' : 'Website') : undefined}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition cursor-pointer"
+          >
+            <Globe className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>{isMarathi ? 'वेबसाइट पहा' : 'Public Website'}</span>}
+          </button>
+
           <button
             type="button"
             onClick={handleLogout}
@@ -132,7 +184,11 @@ export default function AppLayout() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
+      <div
+        className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${
+          collapsed ? 'lg:pl-20' : 'lg:pl-64'
+        }`}
+      >
         {/* Top Header */}
         <header className="sticky top-0 z-20 h-14 sm:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -162,6 +218,26 @@ export default function AppLayout() {
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <FlatSwitcher />
+            <button
+              type="button"
+              onClick={handleOpenWebsite}
+              title={isMarathi ? 'वेबसाइट उघडा' : 'Open Website'}
+              aria-label={isMarathi ? 'वेबसाइट उघडा' : 'Open Website'}
+              className="p-2 rounded-full text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition cursor-pointer"
+            >
+              <Globe className="w-4 h-4" />
+            </button>
+            {hasPin && (
+              <button
+                type="button"
+                onClick={lockNow}
+                title={isMarathi ? 'ॲप लॉक करा' : 'Lock App'}
+                className="p-2 rounded-full text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 transition cursor-pointer"
+                aria-label="Lock App"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleLang}

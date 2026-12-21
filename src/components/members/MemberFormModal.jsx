@@ -71,10 +71,14 @@ export default function MemberFormModal({
     const cleanName = form.fullName.trim();
     const cleanEmail = form.email.trim().toLowerCase();
     const cleanPass = form.initialPassword.trim();
-    const parsedFlats = form.flatNo
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parsedFlats = Array.from(
+      new Set(
+        form.flatNo
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
     const cleanMobile = form.mobile.trim() || null;
 
     if (!cleanName || (!isEditing && !cleanEmail)) {
@@ -136,8 +140,8 @@ export default function MemberFormModal({
             ? 'हा ईमेल आधीच नोंदणीकृत होता; फ्लॅट त्याच लॉगिनला जोडला आहे.'
             : 'Email already exists; flat(s) linked to the same login.'
           : isMarathi
-          ? 'आता WhatsApp बटणावरून तात्पुरता पासवर्ड पाठवता येईल.'
-          : 'You can now send the temporary password via WhatsApp.'
+          ? 'आता WhatsApp बटणावरून तात्पुरता पासवर्ड व Google लॉगिन माहिती पाठवता येईल.'
+          : 'You can now share login details via WhatsApp.'
       );
 
       onSaved?.({
@@ -277,15 +281,21 @@ export default function MemberFormModal({
 
           <div>
             <label className="block font-bold text-slate-700 mb-1">
-              {isMarathi ? 'ईमेल (लॉगिनसाठी) *' : 'Email (for login) *'}
+              {isMarathi ? 'ईमेल / Gmail (लॉगिनसाठी) *' : 'Email / Gmail (for login) *'}
             </label>
             <input
               type="email"
               value={form.email}
               onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+              placeholder="name@gmail.com"
               className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               required={!isEditing}
             />
+            <span className="text-[10px] text-slate-400 mt-0.5 block">
+              {isMarathi
+                ? 'Google लॉगिनसाठी सभासदाचा खरा Gmail ID वापरा.'
+                : 'Use the member’s real Gmail ID for Google Sign-In.'}
+            </span>
           </div>
 
           <div>

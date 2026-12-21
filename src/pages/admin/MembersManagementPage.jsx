@@ -32,12 +32,15 @@ import {
 } from '../../utils/memberHelpers';
 import MemberFormModal from '../../components/members/MemberFormModal';
 
+const SOCIETY_APP_URL = 'https://kokanvaibhav.github.io/society/#';
+
 export default function MembersManagementPage() {
   const { isMarathi, t } = useLanguage();
   const [profiles, setProfiles] = useState([]);
   const [flats, setFlats] = useState([]);
   const [customRoles, setCustomRoles] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [resettingUserId, setResettingUserId] = useState(null);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
 
@@ -124,6 +127,7 @@ export default function MembersManagementPage() {
         !q ||
         (p.full_name || '').toLowerCase().includes(q) ||
         (p.email || '').toLowerCase().includes(q) ||
+        (p.mobile || '').toLowerCase().includes(q) ||
         desEn.includes(q) ||
         desMr.includes(q) ||
         userFlatNos.includes(q);
@@ -150,42 +154,43 @@ export default function MembersManagementPage() {
   };
 
   const handleRoleChange = async (userId, nextRole) => {
-  const { error } = await supabase
-    .from('user_profiles')
-    .update({ global_role: nextRole })
-    .eq('id', userId);
+    const { error } = await supabase
+      .from('user_profiles')
+      .update({ global_role: nextRole })
+      .eq('id', userId);
 
-  if (error) {
-    showError(isMarathi ? 'रोल बदलला नाही' : 'Role update failed', error.message);
-    return;
-  }
+    if (error) {
+      showError(isMarathi ? 'रोल बदलला नाही' : 'Role update failed', error.message);
+      return;
+    }
 
-  // Keep flat_role in sync on user_flats as well
-  const { error: flatErr } = await supabase
-    .from('user_flats')
-    .update({ flat_role: nextRole })
-    .eq('user_id', userId);
+    // Keep flat_role in sync on user_flats as well
+    const { error: flatErr } = await supabase
+      .from('user_flats')
+      .update({ flat_role: nextRole })
+      .eq('user_id', userId);
 
-  if (flatErr) {
-    showWarning(
-      isMarathi ? 'प्रोफाईल रोल बदलला, पण फ्लॅट रोल अपडेट झाला नाही' : 'Profile role updated, flat role failed',
-      flatErr.message
+    if (flatErr) {
+      showWarning(
+        isMarathi
+          ? 'प्रोफाईल रोल बदलला, पण फ्लॅट रोल अपडेट झाला नाही'
+          : 'Profile role updated, flat role failed',
+        flatErr.message
+      );
+    }
+
+    setProfiles((prev) =>
+      prev.map((p) => (p.id === userId ? { ...p, global_role: nextRole } : p))
     );
-  }
 
-  setProfiles((prev) =>
-    prev.map((p) => (p.id === userId ? { ...p, global_role: nextRole } : p))
-  );
+    if (!flatErr) {
+      setFlats((prev) =>
+        prev.map((f) => (f.user_id === userId ? { ...f, flat_role: nextRole } : f))
+      );
+    }
 
-  if (!flatErr) {
-    setFlats((prev) =>
-      prev.map((f) => (f.user_id === userId ? { ...f, flat_role: nextRole } : f))
-    );
-  }
-
-  showSuccess(isMarathi ? 'रोल अपडेट झाला' : 'Role updated');
-};
-
+    showSuccess(isMarathi ? 'रोल अपडेट झाला' : 'Role updated');
+  };
 
   const handleMemberTypeChange = async (userId, nextType) => {
     const { error } = await supabase
@@ -240,7 +245,7 @@ export default function MembersManagementPage() {
   };
 
   const handleSendWhatsAppCredentials = async (member) => {
-    const targetEmail = member.email || credsByUser[member.id]?.email || '';
+    const targetEmail = (member.email || credsByUser[member.id]?.email || '').trim().toLowerCase();
     if (!targetEmail) {
       showWarning(
         isMarathi ? 'ईमेल उपलब्ध नाही' : 'Email Missing',
@@ -251,45 +256,63 @@ export default function MembersManagementPage() {
       return;
     }
 
-    let tempPassword = credsByUser[member.id]?.password || '';
+    const primaryFlatNo = (flatsByUser[member.id] || [])[0]?.flat_no || '';
+    const defaultSuggested = credsByUser[member.id]?.password || generateTempPassword(primaryFlatNo);
 
-    if (!tempPassword) {
-      const primaryFlatNo = (flatsByUser[member.id] || [])[0]?.flat_no || '';
-      const defaultSuggested = generateTempPassword(primaryFlatNo);
+    const promptRes = await Swal.fire({
+      title: isMarathi ? 'तात्पुरता पासवर्ड रीसेट करा' : 'Reset Temporary Password',
+      input: 'text',
+      inputLabel: isMarathi
+        ? `${member.full_name} (${targetEmail}) साठी Auth मध्ये सेट करून WhatsApp वर पाठवायचा पासवर्ड:`
+        : `Password to set in Auth & send via WhatsApp for ${member.full_name} (${targetEmail}):`,
+      inputValue: defaultSuggested,
+      showCancelButton: true,
+      confirmButtonText: isMarathi ? 'रीसेट व WhatsApp उघडा' : 'Reset & Open WhatsApp',
+      cancelButtonText: isMarathi ? 'रद्द करा' : 'Cancel',
+      inputValidator: (value) => {
+        if (!value || value.trim().length < 6) {
+          return isMarathi
+            ? 'पासवर्ड किमान ६ अक्षरांचा असावा.'
+            : 'Password must be at least 6 characters.';
+        }
+        return null;
+      },
+    });
 
-      const promptRes = await Swal.fire({
-        title: isMarathi ? 'तात्पुरता पासवर्ड सेट करा' : 'Set Temporary Password',
-        input: 'text',
-        inputLabel: isMarathi
-          ? `${member.full_name} (${targetEmail}) साठी WhatsApp वर पाठवायचा तात्पुरता पासवर्ड:`
-          : `Temporary password to send via WhatsApp for ${member.full_name} (${targetEmail}):`,
-        inputValue: defaultSuggested,
-        showCancelButton: true,
-        confirmButtonText: isMarathi ? 'WhatsApp उघडा' : 'Open WhatsApp',
-        cancelButtonText: isMarathi ? 'रद्द करा' : 'Cancel',
-        inputValidator: (value) => {
-          if (!value || value.trim().length < 6) {
-            return isMarathi
-              ? 'पासवर्ड किमान ६ अक्षरांचा असावा.'
-              : 'Password must be at least 6 characters.';
-          }
-          return null;
+    if (!promptRes.isConfirmed || !promptRes.value) return;
+    const tempPassword = promptRes.value.trim();
+
+    setResettingUserId(member.id);
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke(
+      'reset-member-password',
+      {
+        body: {
+          user_id: member.id,
+          email: targetEmail,
+          new_password: tempPassword,
         },
-      });
+      }
+    );
+    setResettingUserId(null);
 
-      if (!promptRes.isConfirmed || !promptRes.value) return;
-      tempPassword = promptRes.value.trim();
-
-      setCredsByUser((prev) => ({
-        ...prev,
-        [member.id]: { email: targetEmail, password: tempPassword },
-      }));
+    if (fnErr || fnData?.ok === false) {
+      showError(
+        isMarathi ? 'पासवर्ड रीसेट झाला नाही' : 'Password Reset Failed',
+        fnErr?.message || fnData?.error || 'Could not update auth password.'
+      );
+      return;
     }
+
+    setCredsByUser((prev) => ({
+      ...prev,
+      [member.id]: { email: targetEmail, password: tempPassword },
+    }));
 
     const msg = buildCredentialsWhatsAppMessage({
       fullName: member.full_name,
       email: targetEmail,
       password: tempPassword,
+      appUrl: SOCIETY_APP_URL,
       appName: t('appName') || 'Kokan Vaibhav',
       isMarathi,
     });
@@ -300,6 +323,12 @@ export default function MembersManagementPage() {
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
 
     window.open(url, '_blank', 'noopener,noreferrer');
+    showSuccess(
+      isMarathi ? 'पासवर्ड अपडेट झाला' : 'Password Updated',
+      isMarathi
+        ? 'Auth पासवर्ड बदलला आहे; WhatsApp उघडला आहे.'
+        : 'Auth password updated; WhatsApp opened.'
+    );
   };
 
   const handleSoftDeleteProfile = async (userId, name) => {
@@ -382,7 +411,9 @@ export default function MembersManagementPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
-              isMarathi ? 'नाव, ईमेल, पद किंवा फ्लॅट शोधा...' : 'Search name, email, designation or flat...'
+              isMarathi
+                ? 'नाव, ईमेल, मोबाईल, पद किंवा फ्लॅट शोधा...'
+                : 'Search name, email, mobile, designation or flat...'
             }
             className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
@@ -427,6 +458,7 @@ export default function MembersManagementPage() {
             const isActive = member.status === 'active';
             const mType = getMemberType(member);
             const hasSavedTempPass = Boolean(credsByUser[member.id]?.password);
+            const isResetting = resettingUserId === member.id;
             const designationDisplay = formatDesignationLabel(member.designation, {
               marathi: isMarathi,
             });
@@ -553,20 +585,29 @@ export default function MembersManagementPage() {
 
                   <button
                     type="button"
+                    disabled={isResetting}
                     onClick={() => handleSendWhatsAppCredentials(member)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
                       hasSavedTempPass
                         ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                         : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
                     }`}
                     title={
                       isMarathi
-                        ? 'WhatsApp वर तात्पुरता पासवर्ड व लॉगिन माहिती पाठवा'
-                        : 'Send temporary password & login details via WhatsApp'
+                        ? 'Auth पासवर्ड रीसेट करून WhatsApp वर पाठवा'
+                        : 'Reset auth password & send via WhatsApp'
                     }
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
-                    <span>{isMarathi ? 'WhatsApp पासवर्ड' : 'WhatsApp Pass'}</span>
+                    <span>
+                      {isResetting
+                        ? isMarathi
+                          ? 'रीसेट...'
+                          : 'Resetting...'
+                        : isMarathi
+                        ? 'WhatsApp पासवर्ड'
+                        : 'WhatsApp Pass'}
+                    </span>
                   </button>
 
                   <button

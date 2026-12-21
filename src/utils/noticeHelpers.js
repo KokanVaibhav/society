@@ -20,6 +20,19 @@ export const AUDIENCE_OPTIONS = [
   },
 ];
 
+export const VISIBILITY_OPTIONS = [
+  {
+    id: 'internal',
+    labelEn: 'App Only (Internal)',
+    labelMr: 'फक्त ॲपमध्ये (Internal)',
+  },
+  {
+    id: 'public',
+    labelEn: 'Public Website + App',
+    labelMr: 'पब्लिक वेबसाईट + ॲप (Public)',
+  },
+];
+
 export function normalizeNoticeType(raw) {
   const found = NOTICE_TYPES.find(
     (t) => t.id.toLowerCase() === String(raw || 'Notice').trim().toLowerCase()
@@ -31,6 +44,10 @@ export function normalizeAudience(raw) {
   return String(raw || '').toUpperCase() === 'COMMITTEE'
     ? 'COMMITTEE'
     : 'ALL_RESIDENTS';
+}
+
+export function normalizeVisibility(raw) {
+  return String(raw || '').toLowerCase() === 'public' ? 'public' : 'internal';
 }
 
 export function getNoticeTypeMeta(type, isMarathi = false) {
@@ -45,6 +62,12 @@ export function getNoticeTypeMeta(type, isMarathi = false) {
 export function getAudienceLabel(audience, isMarathi = false) {
   const norm = normalizeAudience(audience);
   const found = AUDIENCE_OPTIONS.find((a) => a.id === norm) || AUDIENCE_OPTIONS[0];
+  return isMarathi ? found.labelMr : found.labelEn;
+}
+
+export function getVisibilityLabel(visibility, isMarathi = false) {
+  const norm = normalizeVisibility(visibility);
+  const found = VISIBILITY_OPTIONS.find((v) => v.id === norm) || VISIBILITY_OPTIONS[0];
   return isMarathi ? found.labelMr : found.labelEn;
 }
 

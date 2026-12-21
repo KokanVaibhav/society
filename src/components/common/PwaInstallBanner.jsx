@@ -4,7 +4,8 @@ import { Download, Share, X } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 
 const DISMISS_KEY = 'kv_pwa_install_dismissed_at';
-const DISMISS_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const ANDROID_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const IOS_COOLDOWN_MS = 1000 * 60 * 60 * 24; // 1 day
 
 function isStandaloneMode() {
   if (typeof window === 'undefined') return false;
@@ -14,13 +15,21 @@ function isStandaloneMode() {
   );
 }
 
-function isIosSafari() {
+function isIosDevice() {
   if (typeof window === 'undefined') return false;
   const ua = window.navigator.userAgent || '';
-  const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const classicIos = /iPad|iPhone|iPod/.test(ua);
+  const ipadOsDesktopMode =
+    window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
+  return classicIos || ipadOsDesktopMode;
+}
+
+function isIosSafari() {
+  if (!isIosDevice()) return false;
+  const ua = window.navigator.userAgent || '';
   const isWebkit = /WebKit/.test(ua);
-  const isOtherBrowser = /CriOS|FxiOS|EdgiOS/.test(ua);
-  return isIOS && isWebkit && !isOtherBrowser;
+  const isOtherIosBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+  return isWebkit && !isOtherIosBrowser;
 }
 
 export default function PwaInstallBanner() {
@@ -28,31 +37,38 @@ export default function PwaInstallBanner() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [showIosGuide, setShowIosGuide] = useState(false);
   const [hidden, setHidden] = useState(true);
+  const [iconSrc, setIconSrc] = useState('./pwa-192.png');
 
   useEffect(() => {
-    if (isStandaloneMode()) return;
-
-    const lastDismissed = Number(localStorage.getItem(DISMISS_KEY) || 0);
-    if (lastDismissed && Date.now() - lastDismissed < DISMISS_COOLDOWN_MS) {
+    if (isStandaloneMode()) {
+      setHidden(true);
       return;
     }
+
+    const iosSafari = isIosSafari();
+    const lastDismissed = Number(localStorage.getItem(DISMISS_KEY) || 0);
+    const cooldown = iosSafari ? IOS_COOLDOWN_MS : ANDROID_COOLDOWN_MS;
+    const withinCooldown = Boolean(lastDismissed && Date.now() - lastDismissed < cooldown);
 
     const handleBeforeInstall = (e) => {
       e.preventDefault();
       setDeferredPrompt(e);
-      setHidden(false);
+      if (!withinCooldown) {
+        setHidden(false);
+      }
     };
 
     const handleAppInstalled = () => {
       setDeferredPrompt(null);
       setShowIosGuide(false);
       setHidden(true);
+      localStorage.removeItem(DISMISS_KEY);
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
     window.addEventListener('appinstalled', handleAppInstalled);
 
-    if (isIosSafari()) {
+    if (iosSafari && !withinCooldown) {
       setShowIosGuide(true);
       setHidden(false);
     }
@@ -77,6 +93,7 @@ export default function PwaInstallBanner() {
     const choice = await deferredPrompt.userChoice.catch(() => null);
     if (choice?.outcome === 'accepted') {
       setHidden(true);
+      localStorage.removeItem(DISMISS_KEY);
     }
     setDeferredPrompt(null);
   };
@@ -86,9 +103,12 @@ export default function PwaInstallBanner() {
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
           <img
-            src="./pwa-icon.svg"
+            src={iconSrc}
+            onError={() => {
+              if (iconSrc !== './pwa-icon.svg') setIconSrc('./pwa-icon.svg');
+            }}
             alt="KV"
-            className="w-10 h-10 rounded-xl shrink-0 border border-white/15"
+            className="w-10 h-10 rounded-xl shrink-0 border border-white/15 bg-slate-800 object-cover"
           />
           <div className="min-w-0">
             <div className="font-extrabold text-sm text-white truncate">
@@ -106,13 +126,13 @@ export default function PwaInstallBanner() {
                   <>
                     <span>iPhone वर</span>
                     <Share className="w-3.5 h-3.5 inline text-indigo-300" />
-                    <span>Share → &quot;Add to Home Screen&quot; निवडा.</span>
+                    <span>Share → &quot;Add to Home Screen&quot; निवडा (नंतर Push अलर्ट सुरू करा).</span>
                   </>
                 ) : (
                   <>
                     <span>Tap</span>
                     <Share className="w-3.5 h-3.5 inline text-indigo-300" />
-                    <span>Share → &quot;Add to Home Screen&quot;.</span>
+                    <span>Share → &quot;Add to Home Screen&quot; (then enable Push).</span>
                   </>
                 )}
               </p>

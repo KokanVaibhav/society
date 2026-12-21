@@ -4,8 +4,10 @@ import { X } from 'lucide-react';
 import {
   AUDIENCE_OPTIONS,
   NOTICE_TYPES,
+  VISIBILITY_OPTIONS,
   normalizeAudience,
   normalizeNoticeType,
+  normalizeVisibility,
 } from '../../utils/noticeHelpers';
 
 export default function NoticeFormModal({
@@ -21,6 +23,7 @@ export default function NoticeFormModal({
 
   const [noticeType, setNoticeType] = useState('Notice');
   const [audience, setAudience] = useState('ALL_RESIDENTS');
+  const [visibility, setVisibility] = useState('internal');
   const [eventDate, setEventDate] = useState('');
   const [eventTime, setEventTime] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -36,8 +39,10 @@ export default function NoticeFormModal({
     setErrorMsg('');
 
     if (record) {
+      const nextAud = normalizeAudience(record.audience);
       setNoticeType(normalizeNoticeType(record.notice_type));
-      setAudience(normalizeAudience(record.audience));
+      setAudience(nextAud);
+      setVisibility(nextAud === 'COMMITTEE' ? 'internal' : normalizeVisibility(record.visibility));
       setEventDate(record.event_date ? String(record.event_date).slice(0, 10) : '');
       setEventTime(record.event_time ? String(record.event_time) : '');
       setDueDate(record.due_date ? String(record.due_date).slice(0, 10) : '');
@@ -47,6 +52,7 @@ export default function NoticeFormModal({
     } else {
       setNoticeType('Notice');
       setAudience('ALL_RESIDENTS');
+      setVisibility('internal');
       setEventDate('');
       setEventTime('');
       setDueDate('');
@@ -54,9 +60,18 @@ export default function NoticeFormModal({
       setBody('');
       setIsActive(true);
     }
-  }, [open, record]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, record?.id]);
 
   if (!open) return null;
+
+  const handleAudienceChange = (val) => {
+    const nextAud = normalizeAudience(val);
+    setAudience(nextAud);
+    if (nextAud === 'COMMITTEE') {
+      setVisibility('internal');
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -71,10 +86,15 @@ export default function NoticeFormModal({
       return;
     }
 
+    const cleanAudience = normalizeAudience(audience);
+    const cleanVisibility =
+      cleanAudience === 'COMMITTEE' ? 'internal' : normalizeVisibility(visibility);
+
     const nowIso = new Date().toISOString();
     const payload = {
       notice_type: normalizeNoticeType(noticeType),
-      audience: normalizeAudience(audience),
+      audience: cleanAudience,
+      visibility: cleanVisibility,
       event_date: eventDate || null,
       event_time: eventTime.trim() || null,
       due_date: dueDate || null,
@@ -109,51 +129,57 @@ export default function NoticeFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden my-auto">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4">
+      <div className="w-full max-w-2xl max-h-[92dvh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
+        {/* Compact Header */}
+        <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-100 bg-slate-50/80 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-sm font-extrabold text-slate-900 leading-tight truncate">
               {isEditing
                 ? isMarathi
-                  ? 'सूचना संपादित करा (Edit Notice)'
+                  ? 'सूचना संपादित करा'
                   : 'Edit Notice'
                 : isMarathi
                 ? 'नवीन सूचना तयार करा'
                 : 'Create Notice'}
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-[10px] text-slate-500 truncate">
               {isMarathi
-                ? 'सेव्ह केल्यानंतर तुम्ही खात्री करून Push व Batch Email पाठवू शकता.'
-                : 'Save first, review/edit if needed, then send Push & Batch Email from the list.'}
+                ? 'सेव्ह केल्यावर यादीतून Push व Batch Email पाठवा.'
+                : 'Save first, then send Push & Batch Email.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer shrink-0"
+            aria-label="Close"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+        <form
+          id="notice-form"
+          onSubmit={handleSubmit}
+          className="p-3 space-y-2 text-[11px] overflow-y-auto flex-1 min-w-0"
+        >
           {errorMsg && (
-            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+            <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 font-bold text-rose-700">
               {errorMsg}
             </div>
           )}
 
-          {/* Type & Audience */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'प्रकार (Type) *' : 'Notice Type *'}
+          {/* Section 1: Classification (2-col on mobile, 3-col on sm+) */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            <div className="min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                {isMarathi ? 'प्रकार *' : 'Type *'}
               </label>
               <select
                 value={noticeType}
                 onChange={(e) => setNoticeType(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white font-semibold"
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] bg-white font-semibold"
               >
                 {NOTICE_TYPES.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -163,14 +189,14 @@ export default function NoticeFormModal({
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'कोणासाठी (Audience) *' : 'Target Audience *'}
+            <div className="min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                {isMarathi ? 'कोणासाठी *' : 'Audience *'}
               </label>
               <select
                 value={audience}
-                onChange={(e) => setAudience(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white font-semibold"
+                onChange={(e) => handleAudienceChange(e.target.value)}
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] bg-white font-semibold"
               >
                 {AUDIENCE_OPTIONS.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -179,129 +205,149 @@ export default function NoticeFormModal({
                 ))}
               </select>
             </div>
+
+            <div className="col-span-2 sm:col-span-1 min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                {isMarathi ? 'कुठे दाखवायचे?' : 'Visibility'}
+              </label>
+              <select
+                value={visibility}
+                disabled={audience === 'COMMITTEE'}
+                onChange={(e) => setVisibility(e.target.value)}
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] bg-white font-semibold disabled:bg-slate-100 disabled:text-slate-500"
+              >
+                {VISIBILITY_OPTIONS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {isMarathi ? v.labelMr : v.labelEn}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {/* Meeting/Event Date, Meeting/Event Time, Expiry/Due Date */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'मीटिंग / कार्यक्रम तारीख' : 'Meeting / Event Date'}
+          {/* Section 2: Schedule (compact 3-col on mobile too) */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 grid grid-cols-3 gap-1.5">
+            <div className="min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5 truncate">
+                {isMarathi ? 'कार्यक्रम तारीख' : 'Event Date'}
               </label>
               <input
                 type="date"
                 value={eventDate}
                 onChange={(e) => setEventDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] bg-white"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'वेळ (Time)' : 'Time'}
+            <div className="min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5 truncate">
+                {isMarathi ? 'वेळ' : 'Time'}
               </label>
               <input
                 type="time"
                 value={eventTime}
                 onChange={(e) => setEventTime(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] bg-white"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isMarathi ? 'समाप्ती तारीख (Expiry / Due Date)' : 'Expiry / Due Date'}
+            <div className="min-w-0">
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5 truncate">
+                {isMarathi ? 'अंतिम तारीख' : 'Due Date'}
               </label>
               <input
                 type="date"
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] bg-white"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {isMarathi ? 'विषय / शीर्षक (Title) *' : 'Title *'}
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={
-                isMarathi
-                  ? 'उदा. वार्षिक सर्वसाधारण सभा (AGM) सूचना'
-                  : 'e.g. Annual General Body Meeting (AGM) Notice'
-              }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              required
-            />
-          </div>
+          {/* Section 3: Content */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2 space-y-1.5">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                {isMarathi ? 'विषय / शीर्षक *' : 'Title *'}
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={
+                  isMarathi
+                    ? 'उदा. वार्षिक सर्वसाधारण सभा (AGM) सूचना'
+                    : 'e.g. Annual General Body Meeting (AGM) Notice'
+                }
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white"
+                required
+              />
+            </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {isMarathi ? 'सविस्तर मजकूर (Description) *' : 'Details *'}
-            </label>
-            <textarea
-              rows={5}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder={
-                isMarathi
-                  ? 'येथे संपूर्ण सूचना, ठिकाण किंवा इतिवृत्ताचा तपशील लिहा...'
-                  : 'Write full notice details, venue, or meeting minutes...'
-              }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm leading-relaxed"
-              required
-            />
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                {isMarathi ? 'सविस्तर मजकूर *' : 'Details *'}
+              </label>
+              <textarea
+                rows={3}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder={
+                  isMarathi
+                    ? 'येथे संपूर्ण सूचना, ठिकाण किंवा तपशील लिहा...'
+                    : 'Write full notice details, venue, or meeting minutes...'
+                }
+                className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white leading-snug resize-none"
+                required
+              />
+            </div>
           </div>
+        </form>
 
-          <div className="flex items-center justify-between flex-wrap gap-2 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+        {/* Pinned Compact Footer */}
+        <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer shrink-0">
               <input
                 type="checkbox"
                 checked={isActive}
                 onChange={(e) => setIsActive(e.target.checked)}
                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
-              <span>
-                {isMarathi
-                  ? 'रहिवाशांना नोटीस बोर्डवर सक्रिय दाखवा'
-                  : 'Visible on member Notice Board'}
-              </span>
+              <span>{isMarathi ? 'सक्रिय' : 'Active'}</span>
             </label>
 
-            {isEditing && (
-              <span className="text-[11px] text-slate-400">
-                {isMarathi ? 'तयार:' : 'By:'} {record.created_by || '-'} •{' '}
-                {isMarathi ? 'अपडेट:' : 'Upd:'} {record.updated_by || '-'}
+            {visibility === 'public' && audience !== 'COMMITTEE' && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold truncate">
+                Public
               </span>
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              {isMarathi ? 'रद्द करा' : 'Cancel'}
+              {isMarathi ? 'रद्द' : 'Cancel'}
             </button>
             <button
               type="submit"
+              form="notice-form"
               disabled={saving}
-              className="px-5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
             >
               {saving
                 ? isMarathi
-                  ? 'सेव्ह होत आहे...'
+                  ? 'सेव्ह...'
                   : 'Saving...'
                 : isMarathi
-                ? 'सेव्ह करा (Save)'
+                ? 'सेव्ह करा'
                 : 'Save Notice'}
             </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

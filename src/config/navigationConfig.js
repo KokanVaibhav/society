@@ -4,6 +4,7 @@ import {
   Wallet,
   MessageSquareWarning,
   Megaphone,
+  Vote,
   Users,
   UserCircle,
   BookOpenCheck,
@@ -40,6 +41,8 @@ export const NAV_SECTIONS = [
       { path: '/helpdesk', labelKey: 'helpdesk', module: 'helpdesk', icon: MessageSquareWarning },
       { path: '/directory', labelKey: 'directory', module: 'directory', icon: Users },
       { path: '/profile', labelKey: 'profile', module: 'profile', icon: UserCircle },
+            { path: '/polls', labelKey: 'Polls', module: 'polls', icon: Vote },
+
     ],
   },
   {
@@ -47,6 +50,7 @@ export const NAV_SECTIONS = [
     titleMr: 'व्यवस्थापन व हिशोब',
     titleEn: 'Management & Finance',
     items: [
+      
       { path: '/admin/accounts', labelKey: 'accounts', module: 'accounts', icon: BookOpenCheck },
       { path: '/admin/pending-dues', labelKey: 'pendingDues', module: 'pending_dues', icon: AlertCircle },
       { path: '/admin/cashbook', labelKey: 'cashbook', module: 'cashbook', icon: Landmark },

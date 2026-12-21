@@ -16,6 +16,12 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+function buildTargetUrl(routeTo = '/') {
+  const cleanRoute = String(routeTo || '/').trim();
+  const normalizedRoute = cleanRoute.startsWith('/') ? cleanRoute : `/${cleanRoute}`;
+  return new URL(`./#${normalizedRoute}`, self.location.origin).href;
+}
+
 messaging.onBackgroundMessage((payload) => {
   const notif = payload?.notification || {};
   const data = payload?.data || {};
@@ -26,6 +32,8 @@ messaging.onBackgroundMessage((payload) => {
 
   const options = {
     body,
+    icon: './pwa-192.png',
+    badge: './pwa-192.png',
     tag: data.notification_id || `kv-alert-${Date.now()}`,
     renotify: true,
     data: { routeTo },
@@ -37,14 +45,15 @@ messaging.onBackgroundMessage((payload) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const routeTo = event.notification?.data?.routeTo || '/';
-  const normalizedRoute = routeTo.startsWith('/') ? routeTo : `/${routeTo}`;
-  const targetUrl = new URL(`./#${normalizedRoute}`, self.location.origin).href;
+  const targetUrl = buildTargetUrl(routeTo);
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          client.navigate(targetUrl);
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          if ('navigate' in client) {
+            client.navigate(targetUrl);
+          }
           return client.focus();
         }
       }
