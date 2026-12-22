@@ -1,16 +1,17 @@
 // src/pages/admin/InvestmentsPage.jsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   FileDown,
   MessageSquareText,
   Pencil,
   Plus,
   RefreshCw,
-  ShieldCheck,
   User,
   UserCheck,
   Wallet,
@@ -36,6 +37,10 @@ export default function InvestmentsPage() {
   const { user, profile, activeRole } = useAuth();
   const { isMarathi } = useLanguage();
   const navigate = useNavigate();
+
+  const summaryScrollRef = useRef(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -81,6 +86,26 @@ export default function InvestmentsPage() {
   }, [fetchInvestments]);
 
   const summaries = useMemo(() => computeInvestmentSummaries(rows), [rows]);
+
+  const updateSummaryScrollButtons = useCallback(() => {
+    const el = summaryScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateSummaryScrollButtons();
+    window.addEventListener('resize', updateSummaryScrollButtons);
+    return () => window.removeEventListener('resize', updateSummaryScrollButtons);
+  }, [summaries, updateSummaryScrollButtons]);
+
+  const scrollSummaryCards = (direction) => {
+    const el = summaryScrollRef.current;
+    if (!el) return;
+    const delta = direction === 'left' ? -280 : 280;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
 
   const filteredRows = useMemo(() => {
     return rows.filter((item) => {
@@ -146,8 +171,8 @@ export default function InvestmentsPage() {
   };
 
   return (
-    <div className="space-y-2 sm:space-y-2.5">
-      {/* Compact Top Header: Single row on Mobile & Desktop */}
+    <div className="space-y-2 sm:space-y-2.5 overflow-x-hidden max-w-full">
+      {/* Compact Top Header */}
       <div className="flex items-center justify-between gap-1.5 bg-white border border-slate-200/90 rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 shadow-2xs">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
@@ -200,88 +225,116 @@ export default function InvestmentsPage() {
         </div>
       </div>
 
-      {/* Slim Horizontal Summary Cards (No scrollbar on Mobile, Compact Height on All Screens) */}
-      <div className="flex gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedBank('');
-            setSelectedHolder('');
-            setFilterTab('ACTIVE');
-          }}
-          className="min-w-[154px] sm:min-w-[175px] snap-start rounded-xl sm:rounded-2xl bg-white border border-blue-200 px-2.5 py-1.5 sm:px-3 sm:py-2 text-left shadow-2xs hover:border-blue-400 transition cursor-pointer shrink-0"
+      {/* Horizontal Summary Cards with Clickable Left/Right Arrows */}
+      <div className="relative flex items-center">
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={() => scrollSummaryCards('left')}
+            aria-label="Scroll summary left"
+            className="hidden sm:flex items-center justify-center w-7 h-7 rounded-full bg-white border border-slate-300 shadow-sm text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0 mr-1.5 z-10"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
+
+        <div
+          ref={summaryScrollRef}
+          onScroll={updateSummaryScrollButtons}
+          className="flex-1 flex gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 scroll-smooth"
         >
-          <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-blue-700 truncate">
-            <Wallet className="w-3 h-3 shrink-0" />
-            <span className="truncate">{isMarathi ? 'एकूण गुंतवणूक' : 'Total Investment'}</span>
-          </div>
-          <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
-            {formatINR(summaries.totalPrincipal, { marathiDigits: isMarathi })}
-          </div>
-          <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
-            {isMarathi
-              ? `परतावा: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`
-              : `Maturity: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`}
-          </div>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBank('');
+              setSelectedHolder('');
+              setFilterTab('ACTIVE');
+            }}
+            className="min-w-[154px] sm:min-w-[172px] snap-start rounded-xl sm:rounded-2xl bg-white border border-blue-200 px-2.5 py-1.5 sm:px-3 sm:py-2 text-left shadow-2xs hover:border-blue-400 transition cursor-pointer shrink-0"
+          >
+            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-blue-700 truncate">
+              <Wallet className="w-3 h-3 shrink-0" />
+              <span className="truncate">{isMarathi ? 'एकूण गुंतवणूक' : 'Total Investment'}</span>
+            </div>
+            <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
+              {formatINR(summaries.totalPrincipal, { marathiDigits: isMarathi })}
+            </div>
+            <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
+              {isMarathi
+                ? `परतावा: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`
+                : `Maturity: ${formatINR(summaries.totalMaturity, { marathiDigits: isMarathi })}`}
+            </div>
+          </button>
 
-        {summaries.byBank.map((bank) => {
-          const active = selectedBank === bank.label;
-          return (
-            <button
-              key={`bank-${bank.label}`}
-              type="button"
-              onClick={() => toggleBankFilter(bank.label)}
-              className={`min-w-[146px] sm:min-w-[162px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
-                active
-                  ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500'
-                  : 'bg-white border-slate-200 hover:border-indigo-300'
-              }`}
-            >
-              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
-                <Building2 className="w-3 h-3 text-indigo-600 shrink-0" />
-                <span className="truncate">{bank.label}</span>
-              </div>
-              <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
-                {formatINR(bank.amount, { marathiDigits: isMarathi })}
-              </div>
-              <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
-                {isMarathi
-                  ? `${toMarathiDigits(bank.count)} नोंदी`
-                  : `${bank.count} entries`}
-              </div>
-            </button>
-          );
-        })}
+          {summaries.byBank.map((bank) => {
+            const active = selectedBank === bank.label;
+            return (
+              <button
+                key={`bank-${bank.label}`}
+                type="button"
+                onClick={() => toggleBankFilter(bank.label)}
+                className={`min-w-[144px] sm:min-w-[156px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
+                  active
+                    ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500'
+                    : 'bg-white border-slate-200 hover:border-indigo-300'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
+                  <Building2 className="w-3 h-3 text-indigo-600 shrink-0" />
+                  <span className="truncate">{bank.label}</span>
+                </div>
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
+                  {formatINR(bank.amount, { marathiDigits: isMarathi })}
+                </div>
+                <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
+                  {isMarathi
+                    ? `${toMarathiDigits(bank.count)} नोंदी`
+                    : `${bank.count} entries`}
+                </div>
+              </button>
+            );
+          })}
 
-        {summaries.byHolder.map((holder) => {
-          const active = selectedHolder === holder.label;
-          return (
-            <button
-              key={`holder-${holder.label}`}
-              type="button"
-              onClick={() => toggleHolderFilter(holder.label)}
-              className={`min-w-[152px] sm:min-w-[170px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
-                active
-                  ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
-                  : 'bg-white border-slate-200 hover:border-emerald-300'
-              }`}
-            >
-              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
-                <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
-                <span className="truncate">{holder.label}</span>
-              </div>
-              <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
-                {formatINR(holder.amount, { marathiDigits: isMarathi })}
-              </div>
-              <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
-                {isMarathi
-                  ? `${toMarathiDigits(holder.count)} गुंतवणूक`
-                  : `${holder.count} investments`}
-              </div>
-            </button>
-          );
-        })}
+          {summaries.byHolder.map((holder) => {
+            const active = selectedHolder === holder.label;
+            return (
+              <button
+                key={`holder-${holder.label}`}
+                type="button"
+                onClick={() => toggleHolderFilter(holder.label)}
+                className={`min-w-[150px] sm:min-w-[164px] snap-start rounded-xl sm:rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left border transition cursor-pointer shrink-0 ${
+                  active
+                    ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
+                    : 'bg-white border-slate-200 hover:border-emerald-300'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
+                  <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                  <span className="truncate">{holder.label}</span>
+                </div>
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums whitespace-nowrap">
+                  {formatINR(holder.amount, { marathiDigits: isMarathi })}
+                </div>
+                <div className="text-[9px] sm:text-[10px] text-slate-500 truncate">
+                  {isMarathi
+                    ? `${toMarathiDigits(holder.count)} गुंतवणूक`
+                    : `${holder.count} investments`}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={() => scrollSummaryCards('right')}
+            aria-label="Scroll summary right"
+            className="hidden sm:flex items-center justify-center w-7 h-7 rounded-full bg-white border border-slate-300 shadow-sm text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0 ml-1.5 z-10"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Filter Pills + Clear Filter */}
@@ -340,131 +393,126 @@ export default function InvestmentsPage() {
         </div>
       ) : (
         <>
-          {/* DESKTOP VIEW: Compact Table (unchanged clean list) */}
+          {/* DESKTOP VIEW: Fits inside viewport without horizontal overflow */}
           <div className="hidden md:block bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-extrabold text-slate-600">
-                    <th className="py-2 px-3">{isMarathi ? 'बँक / संस्था' : 'Bank / Institution'}</th>
-                    <th className="py-2 px-3">{isMarathi ? 'गुंतवणूकदार' : 'Holder'}</th>
-                    <th className="py-2 px-3 text-right">{isMarathi ? 'मुद्दल' : 'Principal'}</th>
-                    <th className="py-2 px-3 text-right">{isMarathi ? 'परतावा' : 'Maturity'}</th>
-                    <th className="py-2 px-3 text-center">{isMarathi ? 'व्याज / कालावधी' : 'Rate / Tenure'}</th>
-                    <th className="py-2 px-3">{isMarathi ? 'स्थिती / काउंटडाउन' : 'Status / Countdown'}</th>
-                    <th className="py-2 px-3">{isMarathi ? 'नोंद व बदल' : 'Note & Audit'}</th>
-                    <th className="py-2 px-3">{isMarathi ? 'ठेव तारीख' : 'Start Date'}</th>
-                    <th className="py-2 px-3">{isMarathi ? 'देय तारीख' : 'Maturity Date'}</th>
-                    <th className="py-2 px-3 text-right">{isMarathi ? 'कृती' : 'Action'}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredRows.map((item) => {
-                    const daysLeft = getDaysRemaining(item.maturity_date);
-                    const normStatus = normalizeStatus(item.inv_status);
-                    const tenure = getTenureText(item.start_date, item.maturity_date, isMarathi);
+            <table className="w-full table-fixed text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[10.5px] font-extrabold text-slate-600">
+                  <th className="py-2 px-2.5 w-[15%]">{isMarathi ? 'बँक / संस्था' : 'Bank'}</th>
+                  <th className="py-2 px-2 w-[15%]">{isMarathi ? 'गुंतवणूकदार' : 'Holder'}</th>
+                  <th className="py-2 px-2 w-[9%] text-right">{isMarathi ? 'मुद्दल' : 'Principal'}</th>
+                  <th className="py-2 px-2 w-[9%] text-right">{isMarathi ? 'परतावा' : 'Maturity'}</th>
+                  <th className="py-2 px-2 w-[9%] text-center">{isMarathi ? 'व्याज' : 'Rate'}</th>
+                  <th className="py-2 px-2 w-[11%]">{isMarathi ? 'स्थिती' : 'Status'}</th>
+                  <th className="py-2 px-2 w-[15%]">{isMarathi ? 'नोंद' : 'Note & Audit'}</th>
+                  <th className="py-2 px-2 w-[14%]">{isMarathi ? 'कालावधी' : 'Dates'}</th>
+                  <th className="py-2 px-2.5 w-[8%] text-right">{isMarathi ? 'कृती' : 'Action'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-[11.5px]">
+                {filteredRows.map((item) => {
+                  const daysLeft = getDaysRemaining(item.maturity_date);
+                  const normStatus = normalizeStatus(item.inv_status);
+                  const tenure = getTenureText(item.start_date, item.maturity_date, isMarathi);
 
-                    return (
-                      <tr
-                        key={item.id}
-                        className={`hover:bg-slate-50/80 align-middle ${
-                          normStatus === 'CLOSED' ? 'opacity-70 bg-slate-50/40' : ''
-                        }`}
-                      >
-                        <td className="py-2 px-3">
-                          <div className="font-bold text-slate-900 leading-snug">{item.bank_name}</div>
-                          <div className="text-[10px] text-slate-400 leading-tight">
-                            {item.fd_receipt_no ? `#${item.fd_receipt_no}` : item.inv_id}
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`hover:bg-slate-50/80 align-middle ${
+                        normStatus === 'CLOSED' ? 'opacity-70 bg-slate-50/40' : ''
+                      }`}
+                    >
+                      <td className="py-2 px-2.5 truncate">
+                        <div className="font-bold text-slate-900 truncate" title={item.bank_name}>
+                          {item.bank_name}
+                        </div>
+                        <div className="text-[9.5px] text-slate-400 truncate">
+                          {item.fd_receipt_no ? `#${item.fd_receipt_no}` : item.inv_id}
+                        </div>
+                        <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8.5px] font-extrabold">
+                          {item.inv_type || 'FD'}
+                        </span>
+                      </td>
+
+                      <td className="py-2 px-2 truncate">
+                        <div className="font-bold text-slate-800 flex items-center gap-1 truncate" title={item.name_on_fd}>
+                          <User className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate">{item.name_on_fd}</span>
+                        </div>
+                        {item.nominies_on_fd && (
+                          <div className="text-[9.5px] text-slate-500 truncate mt-0.5" title={item.nominies_on_fd}>
+                            N: {item.nominies_on_fd}
                           </div>
-                          <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[9px] font-extrabold">
-                            {item.inv_type || 'FD'}
-                          </span>
-                        </td>
+                        )}
+                      </td>
 
-                        <td className="py-2 px-3">
-                          <div className="font-bold text-slate-800 flex items-center gap-1 leading-snug">
-                            <User className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span>{item.name_on_fd}</span>
+                      <td className="py-2 px-2 text-right font-extrabold text-blue-700 tabular-nums truncate">
+                        {formatINR(item.principal_amount, { marathiDigits: isMarathi })}
+                      </td>
+
+                      <td className="py-2 px-2 text-right font-extrabold text-emerald-700 tabular-nums truncate">
+                        {formatINR(item.maturity_amount, { marathiDigits: isMarathi })}
+                      </td>
+
+                      <td className="py-2 px-2 text-center truncate">
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[10px]">
+                          {item.interest_rate || 0}%
+                        </span>
+                        {tenure && (
+                          <div className="text-[9.5px] text-slate-600 font-semibold truncate mt-0.5">
+                            {tenure}
                           </div>
-                          {item.nominies_on_fd && (
-                            <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
-                              N: {item.nominies_on_fd}
-                            </div>
-                          )}
-                        </td>
+                        )}
+                      </td>
 
-                        <td className="py-2 px-3 text-right font-extrabold text-blue-700 tabular-nums whitespace-nowrap">
-                          {formatINR(item.principal_amount, { marathiDigits: isMarathi })}
-                        </td>
+                      <td className="py-2 px-2 truncate">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded border text-[8.5px] font-extrabold ${statusBadgeClass(
+                            item.inv_status,
+                            daysLeft
+                          )}`}
+                        >
+                          {normStatus}
+                        </span>
+                        <div className="text-[9.5px] text-slate-600 truncate mt-0.5">
+                          {formatCountdownLabel(item.maturity_date, item.inv_status, isMarathi)}
+                        </div>
+                      </td>
 
-                        <td className="py-2 px-3 text-right font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
-                          {formatINR(item.maturity_amount, { marathiDigits: isMarathi })}
-                        </td>
-
-                        <td className="py-2 px-3 text-center whitespace-nowrap">
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[10px]">
-                            {item.interest_rate || 0}%
-                          </span>
-                          {tenure && (
-                            <span className="ml-1.5 text-[11px] text-slate-600 font-semibold">
-                              {tenure}
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded border text-[9px] font-extrabold ${statusBadgeClass(
-                              item.inv_status,
-                              daysLeft
-                            )}`}
-                          >
-                            {normStatus}
-                          </span>
-                          <div className="text-[10px] text-slate-600 mt-0.5">
-                            {formatCountdownLabel(item.maturity_date, item.inv_status, isMarathi)}
+                      <td className="py-2 px-2 truncate">
+                        {item.inv_note && (
+                          <div className="text-[10.5px] text-slate-700 truncate" title={item.inv_note}>
+                            {item.inv_note}
                           </div>
-                        </td>
+                        )}
+                        <div className="text-[9px] text-slate-400 truncate mt-0.5">
+                          {item.created_by || '-'}
+                        </div>
+                      </td>
 
-                        <td className="py-2 px-3 max-w-[230px]">
-                          {item.inv_note && (
-                            <div className="text-[11px] text-slate-700 truncate" title={item.inv_note}>
-                              Note: {item.inv_note}
-                            </div>
-                          )}
-                          <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                            {isMarathi ? 'तयार:' : 'By:'} {item.created_by || '-'} •{' '}
-                            {isMarathi ? 'अपडेट:' : 'Upd:'} {item.updated_by || '-'}
-                          </div>
-                        </td>
+                      <td className="py-2 px-2 text-slate-700 font-semibold text-[10px] truncate">
+                        <div className="truncate">{formatShortDate(item.start_date)}</div>
+                        <div className="text-slate-500 truncate">→ {formatShortDate(item.maturity_date)}</div>
+                      </td>
 
-                        <td className="py-2 px-3 text-slate-700 font-semibold text-[11px] whitespace-nowrap">
-                          {formatShortDate(item.start_date)}
-                        </td>
-
-                        <td className="py-2 px-3 text-slate-700 font-semibold text-[11px] whitespace-nowrap">
-                          {formatShortDate(item.maturity_date)}
-                        </td>
-
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(item)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                      <td className="py-2 px-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(item)}
+                          className="px-2 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
 
-          {/* MOBILE VIEW: Extra-Compact Cards (more cards fit at once) */}
+          {/* MOBILE VIEW: Extra-Compact Cards */}
           <div className="md:hidden space-y-2">
             {filteredRows.map((item) => {
               const daysLeft = getDaysRemaining(item.maturity_date);
@@ -478,7 +526,6 @@ export default function InvestmentsPage() {
                     item.inv_status
                   )} ${normStatus === 'CLOSED' ? 'opacity-75' : ''}`}
                 >
-                  {/* Top Row: Bank + Status + Principal/Maturity + Edit */}
                   <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -520,7 +567,6 @@ export default function InvestmentsPage() {
                     </div>
                   </div>
 
-                  {/* Compact Inner Row: Holder + Rate/Tenure + Optional Note */}
                   <div className="rounded-lg bg-slate-50/90 border border-slate-200/70 px-2 py-1 space-y-0.5 text-[11px]">
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="font-bold text-slate-800 flex items-center gap-1 truncate">
@@ -545,7 +591,6 @@ export default function InvestmentsPage() {
                     )}
                   </div>
 
-                  {/* Footer Row: Countdown + Maturity Date */}
                   <div className="flex items-center justify-between gap-2 text-[10px] text-slate-600 leading-none pt-0.5">
                     <span className="inline-flex items-center gap-1 font-semibold truncate">
                       <CalendarClock className="w-3 h-3 text-slate-400 shrink-0" />

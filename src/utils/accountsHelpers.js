@@ -4,44 +4,57 @@ export const PAGE_SIZE = 20;
 export const DEFAULT_INCOME_CATEGORIES = [
   'Annual Fee',
   'Pujechi Fee',
-  'Maintenance',
-  'Rent',
+  'NOC',
+  'Sponsor',
   'Donation',
-  'Jatra Fund',
-  'Penalty / Interest',
+  'Penalty / Fine',
+  'Interest',
+  'Other Income',
 ];
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
-  'Electricity',
+  'Electricity / MSEB',
   'Water Bill',
-  'Repairs & Plumbing',
-  'Cleaning & Security',
-  'Jatra Expense',
+  'Cleaning / Sweeper',
+  'Security',
+  'Repairs & Maintenance',
+  'Puja / Festival',
+  'Stationery & Printing',
+  'Legal / Audit',
+  'Other Expense',
 ];
 
-export function buildSocietyRooms() {
-  const rooms = [];
-  const floors = [0, 100, 200, 300];
-  floors.forEach((base) => {
-    for (let n = 1; n <= 22; n += 1) {
-      rooms.push(String(base + n));
-    }
-  });
-  return rooms;
-}
+export const TRANSFER_MODES = ['Cash to Bank', 'Bank to Cash'];
 
-export const SOCIETY_ROOMS_88 = buildSocietyRooms();
-
-export function getSystemYear() {
-  return String(new Date().getFullYear());
-}
+// 88 Society Rooms: Ground (1-22), 1st (101-122), 2nd (201-222), 3rd (301-322)
+export const SOCIETY_ROOMS_88 = [
+  ...Array.from({ length: 22 }, (_, i) => String(i + 1)),
+  ...Array.from({ length: 22 }, (_, i) => String(101 + i)),
+  ...Array.from({ length: 22 }, (_, i) => String(201 + i)),
+  ...Array.from({ length: 22 }, (_, i) => String(301 + i)),
+];
 
 export function getTodayIso() {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function getSystemYear() {
+  return String(new Date().getFullYear());
+}
+
+export function isTransferMode(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  return (
+    m === 'cash to bank' ||
+    m === 'cash_to_bank' ||
+    m === 'bank to cash' ||
+    m === 'bank_to_cash'
+  );
+}
+
 export function isCashMode(mode) {
-  return String(mode || '').trim().toLowerCase() === 'cash';
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash' || m === 'रोख';
 }
 
 export function isOnlineMode(mode) {
@@ -50,26 +63,28 @@ export function isOnlineMode(mode) {
     m === 'upi' ||
     m === 'online' ||
     m === 'bank' ||
-    m === 'bank transfer' ||
-    m === 'cheque' ||
     m === 'neft' ||
-    m === 'rtgs'
+    m === 'rtgs' ||
+    m === 'imps' ||
+    m === 'cheque' ||
+    m === 'card'
   );
 }
 
 export function buildEmptyEntryForm() {
-  const sysYr = getSystemYear();
+  const sysYear = getSystemYear();
   return {
     id: null,
     invoice_no: '',
-    year: sysYr,
-    payment_year: sysYr,
+    transaction_ref: '',
+    year: sysYear,
+    payment_year: sysYear,
     type: 'Income',
     category: 'Annual Fee',
     flat_no: '',
     amount: '',
     date: getTodayIso(),
-    status: 'Paid',
+    status: 'Pending',
     mode: 'UPI',
     description: '',
     note: '',

@@ -7,6 +7,9 @@ import { useLanguage } from '../context/LanguageContext';
 import { showError } from '../utils/alert';
 
 const SAVED_EMAIL_KEY = 'kv_saved_login_email';
+// Custom domain / OAuth verification झाल्यावर true करा (किंवा VITE_ENABLE_GOOGLE_LOGIN=true)
+const ENABLE_GOOGLE_LOGIN =
+  String(import.meta.env?.VITE_ENABLE_GOOGLE_LOGIN || '').toLowerCase() === 'true';
 
 function GoogleIcon({ className = 'w-4 h-4' }) {
   return (
@@ -163,6 +166,7 @@ export default function LoginPage({ onLoginSuccess }) {
   };
 
   const handleGoogleLogin = async () => {
+    if (!ENABLE_GOOGLE_LOGIN) return;
     setGoogleLoading(true);
     const redirectTo =
       typeof window !== 'undefined'
@@ -310,37 +314,41 @@ export default function LoginPage({ onLoginSuccess }) {
                   : 'Login'}
               </button>
 
-              <div className="relative py-1 text-center">
-                <div className="border-t border-amber-200/80" />
-                <span className="px-2.5 bg-white text-[11px] font-semibold text-stone-400 relative -top-2.5">
-                  {isMarathi ? 'किंवा' : 'OR'}
-                </span>
-              </div>
+              {ENABLE_GOOGLE_LOGIN && (
+                <>
+                  <div className="relative py-1 text-center">
+                    <div className="border-t border-amber-200/80" />
+                    <span className="px-2.5 bg-white text-[11px] font-semibold text-stone-400 relative -top-2.5">
+                      {isMarathi ? 'किंवा' : 'OR'}
+                    </span>
+                  </div>
 
-              <div className="text-center">
-                <button
-                  type="button"
-                  disabled={googleLoading || submitting}
-                  onClick={handleGoogleLogin}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-white hover:bg-stone-50 border border-stone-300 text-stone-800 text-sm font-bold shadow-xs transition disabled:opacity-60 cursor-pointer"
-                >
-                  <GoogleIcon className="w-4 h-4 shrink-0" />
-                  <span>
-                    {googleLoading
-                      ? isMarathi
-                        ? 'Google वर जात आहे...'
-                        : 'Redirecting to Google...'
-                      : isMarathi
-                      ? 'Google ने लॉगिन करा'
-                      : 'Continue with Google'}
-                  </span>
-                </button>
-                <p className="text-[10px] text-stone-500 mt-1.5">
-                  {isMarathi
-                    ? 'फक्त नोंदणीकृत (फ्लॅट असलेले) सभासद Google ने लॉगिन करू शकतात.'
-                    : 'Only registered society members with an assigned flat can sign in.'}
-                </p>
-              </div>
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      disabled={googleLoading || submitting}
+                      onClick={handleGoogleLogin}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-white hover:bg-stone-50 border border-stone-300 text-stone-800 text-sm font-bold shadow-xs transition disabled:opacity-60 cursor-pointer"
+                    >
+                      <GoogleIcon className="w-4 h-4 shrink-0" />
+                      <span>
+                        {googleLoading
+                          ? isMarathi
+                            ? 'Google वर जात आहे...'
+                            : 'Redirecting to Google...'
+                          : isMarathi
+                          ? 'Google ने लॉगिन करा'
+                          : 'Continue with Google'}
+                      </span>
+                    </button>
+                    <p className="text-[10px] text-stone-500 mt-1.5">
+                      {isMarathi
+                        ? 'फक्त नोंदणीकृत (फ्लॅट असलेले) सभासद Google ने लॉगिन करू शकतात.'
+                        : 'Only registered society members with an assigned flat can sign in.'}
+                    </p>
+                  </div>
+                </>
+              )}
             </motion.form>
           )}
         </AnimatePresence>
@@ -348,3 +356,4 @@ export default function LoginPage({ onLoginSuccess }) {
     </div>
   );
 }
+

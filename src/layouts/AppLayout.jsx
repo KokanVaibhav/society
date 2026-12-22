@@ -74,7 +74,7 @@ export default function AppLayout() {
   const showBackButton = location.pathname !== '/';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+    <div className="min-h-screen w-full bg-slate-50 text-slate-900 flex flex-col lg:flex-row overflow-x-hidden">
       <AppLockModal
         open={isLocked}
         isMarathi={isMarathi}
@@ -185,63 +185,65 @@ export default function AppLayout() {
 
       {/* Main Content Shell */}
       <div
-        className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${
+        className={`flex-1 min-w-0 flex flex-col min-h-screen overflow-x-hidden transition-all duration-300 ${
           collapsed ? 'lg:pl-20' : 'lg:pl-64'
         }`}
       >
         {/* Top Header */}
-        <header className="sticky top-0 z-20 h-14 sm:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-20 h-14 sm:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             {showBackButton ? (
               <button
                 type="button"
                 onClick={handleBack}
                 title={isMarathi ? 'मागे जा' : 'Go Back'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-extrabold transition cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-extrabold transition cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span className="hidden sm:inline">{isMarathi ? 'मागे' : 'Back'}</span>
               </button>
             ) : (
-              <div className="lg:hidden w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <div className="lg:hidden w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
                 <Home className="w-4 h-4" />
               </div>
             )}
 
-            <div className="min-w-0">
-              <div className="font-extrabold text-sm text-slate-900 truncate">
+            <div className="min-w-0 flex-1">
+              <div className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
                 {profile?.full_name || t('appName')}
               </div>
-              <div className="text-[11px] font-semibold text-indigo-600 truncate">{activeRole}</div>
+              <div className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 truncate">
+                {activeRole}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <FlatSwitcher />
             <button
               type="button"
               onClick={handleOpenWebsite}
               title={isMarathi ? 'वेबसाइट उघडा' : 'Open Website'}
               aria-label={isMarathi ? 'वेबसाइट उघडा' : 'Open Website'}
-              className="p-2 rounded-full text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-full text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition cursor-pointer"
             >
-              <Globe className="w-4 h-4" />
+              <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
             {hasPin && (
               <button
                 type="button"
                 onClick={lockNow}
                 title={isMarathi ? 'ॲप लॉक करा' : 'Lock App'}
-                className="p-2 rounded-full text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 transition cursor-pointer"
+                className="p-1.5 sm:p-2 rounded-full text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 transition cursor-pointer"
                 aria-label="Lock App"
               >
-                <Lock className="w-4 h-4" />
+                <Lock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
             <button
               type="button"
               onClick={toggleLang}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 transition cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full text-[11px] sm:text-xs font-bold bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 transition cursor-pointer"
             >
               <Languages className="w-3.5 h-3.5 text-indigo-600" />
               <span>{lang === 'mr' ? 'EN' : 'मर'}</span>
@@ -249,16 +251,16 @@ export default function AppLayout() {
             <button
               type="button"
               onClick={handleLogout}
-              className="lg:hidden p-2 rounded-full text-rose-600 bg-rose-50 hover:bg-rose-100 transition cursor-pointer"
+              className="lg:hidden p-1.5 sm:p-2 rounded-full text-rose-600 bg-rose-50 hover:bg-rose-100 transition cursor-pointer"
               aria-label={t('logout')}
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           </div>
         </header>
 
         {/* Page Outlet */}
-        <main className="flex-1 p-3 sm:p-5 pb-24 lg:pb-8 max-w-6xl w-full mx-auto">
+        <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden p-2.5 sm:p-4 pb-24 lg:pb-6">
           <Outlet />
         </main>
       </div>

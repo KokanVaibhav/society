@@ -6,15 +6,13 @@ import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportE
 import { showSuccess, showWarning } from '../../utils/alert';
 
 function isCashMode(mode) {
-  return String(mode || '').trim().toLowerCase() === 'cash';
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash' || m === 'रोख';
 }
 
 export default function FlatDuesMatrixReport({
   records = [],
   yearFilter = 'ALL',
-  allowedFlats = [],
-  viewAllFlats = false,
-  activeFlat = '',
   isMarathi = false,
   actorName = 'Admin',
 }) {
@@ -23,16 +21,6 @@ export default function FlatDuesMatrixReport({
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
-  const allowedSet = useMemo(() => {
-    const list = (Array.isArray(allowedFlats) ? allowedFlats : [])
-      .map((f) => String(f || '').trim())
-      .filter(Boolean);
-    if (!viewAllFlats && activeFlat) {
-      return new Set([String(activeFlat).trim()]);
-    }
-    return new Set(list);
-  }, [allowedFlats, viewAllFlats, activeFlat]);
-
   const flatRows = useMemo(() => {
     const map = new Map();
 
@@ -40,8 +28,6 @@ export default function FlatDuesMatrixReport({
       if (!r || r.type !== 'Income' || r.status === 'Deleted') return;
       const flatNo = String(r.flat_no || '').trim();
       if (!flatNo) return;
-
-      if (allowedSet.size > 0 && !allowedSet.has(flatNo)) return;
 
       const yr = String(r.year || r.payment_year || '').trim();
       if (yearFilter !== 'ALL' && yr !== String(yearFilter)) return;
@@ -71,7 +57,7 @@ export default function FlatDuesMatrixReport({
       }
     });
 
-    const q = search.trim().toLowerCase();
+    const q = search.trim().toLowerCase().replace(/^(flat|rm|room|फ्लॅट)\s*/i, '');
 
     return Array.from(map.values())
       .map((r) => {
@@ -83,9 +69,9 @@ export default function FlatDuesMatrixReport({
           billedTotal,
         };
       })
-      .filter((r) => (!q ? true : r.flatNo.toLowerCase().includes(q)))
+      .filter((r) => (!q ? true : r.flatNo.toLowerCase() === q || r.flatNo.toLowerCase().includes(q)))
       .sort((a, b) => a.flatNo.localeCompare(b.flatNo, undefined, { numeric: true }));
-  }, [records, allowedSet, yearFilter, search]);
+  }, [records, yearFilter, search]);
 
   const totals = useMemo(() => {
     return flatRows.reduce(
@@ -158,7 +144,7 @@ export default function FlatDuesMatrixReport({
           </style>
         </head>
         <body>
-          <h2>कोकण वैभव चाळ कमिटी — Flat-wise Dues &amp; Collection Matrix</h2>
+          <h2>कोकण वैभव चाळ कमिटी — Flat-wise Dues &amp; Collection Matrix (All Flats)</h2>
           <div class="sub">Year Scope: ${yearFilter}</div>
           <table>
             <thead>
@@ -199,7 +185,7 @@ export default function FlatDuesMatrixReport({
           </div>
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
-              {isMarathi ? 'फ्लॅटनिहाय देयके व जमा मॅट्रिक्स' : 'Flat-wise Dues & Collection Matrix'}
+              {isMarathi ? 'फ्लॅटनिहाय देयके व जमा मॅट्रिक्स (सर्व फ्लॅट्स)' : 'Flat-wise Dues & Collection Matrix (All Flats)'}
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
@@ -287,11 +273,11 @@ export default function FlatDuesMatrixReport({
           <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
             <tr>
               <th className="px-3.5 py-2.5">{isMarathi ? 'फ्लॅट' : 'Flat'}</th>
-              <th className="px-3 py-2.5 text-center">{isMarathi ? 'बिले' : 'Bills'}</th>
-              <th className="px-3 py-2.5 text-right">Cash</th>
-              <th className="px-3 py-2.5 text-right">Online</th>
-              <th className="px-3 py-2.5 text-right">Paid Total</th>
-              <th className="px-3 py-2.5 text-right">Requested</th>
+              <th className="px-3.5 py-2.5 text-center">{isMarathi ? 'बिले' : 'Bills'}</th>
+              <th className="px-3.5 py-2.5 text-right">Cash</th>
+              <th className="px-3.5 py-2.5 text-right">Online</th>
+              <th className="px-3.5 py-2.5 text-right">Paid Total</th>
+              <th className="px-3.5 py-2.5 text-right">Requested</th>
               <th className="px-3.5 py-2.5 text-right">Pending</th>
             </tr>
           </thead>
@@ -306,21 +292,21 @@ export default function FlatDuesMatrixReport({
               flatRows.map((r) => (
                 <tr key={r.flatNo} className="hover:bg-slate-50/70">
                   <td className="px-3.5 py-2.5 font-black text-slate-900">
-                    {isMarathi ? 'रूम' : 'Flat'} {fmtNum(r.flatNo)}
+                    {isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}
                   </td>
-                  <td className="px-3 py-2.5 text-center text-slate-600 tabular-nums">
+                  <td className="px-3.5 py-2.5 text-center text-slate-600 tabular-nums">
                     {fmtNum(r.billCount)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
                     {fmtAmt(r.paidCash)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-slate-700 tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
                     {fmtAmt(r.paidOnline)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
                     {fmtAmt(r.paidTotal)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-amber-700 font-semibold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-amber-700 font-semibold tabular-nums">
                     {fmtAmt(r.requestedTotal)}
                   </td>
                   <td className="px-3.5 py-2.5 text-right text-rose-700 font-black tabular-nums">
@@ -339,7 +325,7 @@ export default function FlatDuesMatrixReport({
           <div key={r.flatNo} className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="font-black text-slate-900">
-                {isMarathi ? 'रूम' : 'Flat'} {fmtNum(r.flatNo)}
+                {isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}
               </span>
               <span className="font-black text-rose-700 tabular-nums">
                 Pending: {fmtAmt(r.pendingTotal)}
@@ -357,3 +343,4 @@ export default function FlatDuesMatrixReport({
     </div>
   );
 }
+

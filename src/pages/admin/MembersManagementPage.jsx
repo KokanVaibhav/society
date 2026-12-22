@@ -34,6 +34,35 @@ import MemberFormModal from '../../components/members/MemberFormModal';
 
 const SOCIETY_APP_URL = 'https://kokanvaibhav.github.io/society/#';
 
+const FLOOR_FILTERS = [
+  { key: 'ALL', mr: 'सर्व मजले', en: 'All Floors' },
+  { key: '0', mr: 'तळमजला (१-२२)', en: 'Ground (1-22)' },
+  { key: '1', mr: '१ ला मजला (१०१-१२२)', en: '1st (101-122)' },
+  { key: '2', mr: '२ रा मजला (२०१-२२२)', en: '2nd (201-222)' },
+  { key: '3', mr: '३ रा मजला (३०१-३२२)', en: '3rd (301-322)' },
+];
+
+function extractFlatNumber(flatNo) {
+  const m = String(flatNo || '').match(/\d+/);
+  return m ? Number(m[0]) : 999999;
+}
+
+function getFloorFromFlatNo(flatNo) {
+  const num = extractFlatNumber(flatNo);
+  if (num >= 1 && num <= 22) return '0';
+  if (num >= 101 && num <= 122) return '1';
+  if (num >= 201 && num <= 222) return '2';
+  if (num >= 301 && num <= 322) return '3';
+  return 'OTHER';
+}
+
+function compareFlatNo(a, b) {
+  const na = extractFlatNumber(a);
+  const nb = extractFlatNumber(b);
+  if (na !== nb) return na - nb;
+  return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true });
+}
+
 export default function MembersManagementPage() {
   const { isMarathi, t } = useLanguage();
   const [profiles, setProfiles] = useState([]);
@@ -41,8 +70,11 @@ export default function MembersManagementPage() {
   const [customRoles, setCustomRoles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [resettingUserId, setResettingUserId] = useState(null);
+
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [roleFilter, setRoleFilter] = useState('ALL');
+  const [floorFilter, setFloorFilter] = useState('ALL');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -50,7 +82,6 @@ export default function MembersManagementPage() {
   const [editingMobileId, setEditingMobileId] = useState(null);
   const [mobileDraft, setMobileDraft] = useState('');
 
-  // Stores temporary credentials { [userId]: { email, password } } for WhatsApp sharing
   const [credsByUser, setCredsByUser] = useState({});
 
   const loadData = useCallback(async () => {
@@ -110,30 +141,80 @@ export default function MembersManagementPage() {
       if (!map[f.user_id]) map[f.user_id] = [];
       map[f.user_id].push(f);
     });
+    Object.keys(map).forEach((uid) => {
+      map[uid].sort((a, b) => compareFlatNo(a.flat_no, b.flat_no));
+    });
     return map;
   }, [flats]);
 
   const filteredProfiles = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return profiles.filter((p) => {
+    const rawQ = search.trim().toLowerCase();
+    const flatQ = rawQ.replace(/^(flat|rm|room|खोली)\s*/i, '').trim();
+    const isNumericFlatSearch = /^\d+[a-z]?$/i.test(flatQ);
+
+    const list = profiles.filter((p) => {
       const mType = getMemberType(p);
       const matchesType = typeFilter === 'ALL' || mType === typeFilter;
-      const userFlatNos = (flatsByUser[p.id] || [])
-        .map((x) => String(x.flat_no).toLowerCase())
+
+      const userRole = String(p.global_role || ROLES.MEMBERS).trim();
+      const matchesRole =
+        roleFilter === 'ALL' || userRole.toLowerCase() === roleFilter.toLowerCase();
+
+      const uFlats = flatsByUser[p.id] || [];
+      const matchesFloor =
+        floorFilter === 'ALL' ||
+        uFlats.some((f) => getFloorFromFlatNo(f.flat_no) === floorFilter);
+
+      if (!matchesType || !matchesRole || !matchesFloor) return false;
+      if (!rawQ) return true;
+
+      const hasExactFlat =
+        isNumericFlatSearch &&
+        uFlats.some((x) => String(x.flat_no || '').trim().toLowerCase() === flatQ);
+
+      if (hasExactFlat) return true;
+
+      const flatOwnerNames = uFlats
+        .map((x) => String(x.owner_name || '').toLowerCase())
+        .join(' ');
+      const userFlatNos = uFlats
+        .map((x) => String(x.flat_no || '').toLowerCase())
         .join(' ');
       const desEn = String(p.designation || '').toLowerCase();
       const desMr = formatDesignationLabel(p.designation, { marathi: true }).toLowerCase();
-      const matchesQuery =
-        !q ||
-        (p.full_name || '').toLowerCase().includes(q) ||
-        (p.email || '').toLowerCase().includes(q) ||
-        (p.mobile || '').toLowerCase().includes(q) ||
-        desEn.includes(q) ||
-        desMr.includes(q) ||
-        userFlatNos.includes(q);
-      return matchesType && matchesQuery;
+
+      return (
+        (p.full_name || '').toLowerCase().includes(rawQ) ||
+        flatOwnerNames.includes(rawQ) ||
+        (p.email || '').toLowerCase().includes(rawQ) ||
+        (p.mobile || '').toLowerCase().includes(rawQ) ||
+        desEn.includes(rawQ) ||
+        desMr.includes(rawQ) ||
+        userFlatNos.includes(flatQ)
+      );
     });
-  }, [profiles, flatsByUser, search, typeFilter]);
+
+    return list.sort((a, b) => {
+      const aFlats = flatsByUser[a.id] || [];
+      const bFlats = flatsByUser[b.id] || [];
+
+      if (flatQ && isNumericFlatSearch) {
+        const aExact = aFlats.some((f) => String(f.flat_no || '').trim().toLowerCase() === flatQ)
+          ? 0
+          : 1;
+        const bExact = bFlats.some((f) => String(f.flat_no || '').trim().toLowerCase() === flatQ)
+          ? 0
+          : 1;
+        if (aExact !== bExact) return aExact - bExact;
+      }
+
+      const aPrimary = aFlats[0]?.flat_no;
+      const bPrimary = bFlats[0]?.flat_no;
+      const flatCmp = compareFlatNo(aPrimary, bPrimary);
+      if (flatCmp !== 0) return flatCmp;
+      return String(a.full_name || '').localeCompare(String(b.full_name || ''));
+    });
+  }, [profiles, flatsByUser, search, typeFilter, roleFilter, floorFilter]);
 
   const committeeCount = useMemo(
     () => profiles.filter((p) => getMemberType(p) === 'Committee').length,
@@ -164,7 +245,6 @@ export default function MembersManagementPage() {
       return;
     }
 
-    // Keep flat_role in sync on user_flats as well
     const { error: flatErr } = await supabase
       .from('user_flats')
       .update({ flat_role: nextRole })
@@ -370,21 +450,21 @@ export default function MembersManagementPage() {
   const editingFlats = editingMember ? flatsByUser[editingMember.id] || [] : [];
 
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <Users className="w-5 h-5" />
+    <div className="space-y-2.5 sm:space-y-3">
+      {/* Compact Single-Line Header (Mobile & Desktop) */}
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-3 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between gap-2 flex-nowrap">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-              {isMarathi ? 'सभासद व कमिटी व्यवस्थापन' : 'Members & Committee Management'}
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
+              {isMarathi ? 'सभासद व कमिटी' : 'Members & Committee'}
             </h1>
-            <p className="text-xs text-slate-500">
+            <p className="text-[10px] sm:text-xs text-slate-500 leading-tight truncate">
               {isMarathi
-                ? `एकूण सभासद: ${fmtNum(profiles.length)} • कमिटी सदस्य: ${fmtNum(committeeCount)}`
-                : `Total Members: ${profiles.length} • Committee: ${committeeCount}`}
+                ? `एकूण: ${fmtNum(profiles.length)} • कमिटी: ${fmtNum(committeeCount)}`
+                : `Total: ${profiles.length} • Committee: ${committeeCount}`}
             </p>
           </div>
         </div>
@@ -395,17 +475,17 @@ export default function MembersManagementPage() {
             setEditingMember(null);
             setModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <UserPlus className="w-4 h-4" />
-          <span>{isMarathi ? 'नवीन सभासद' : 'Add Member'}</span>
+          <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          <span>{isMarathi ? 'नवीन' : 'Add'}</span>
         </button>
       </div>
 
-      {/* Search + Type Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative flex-1 min-w-[190px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+      {/* Search + Role & Floor Dropdowns */}
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 sm:gap-2">
+        <div className="col-span-2 sm:col-span-3 relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
           <input
             type="text"
             value={search}
@@ -413,33 +493,59 @@ export default function MembersManagementPage() {
             placeholder={
               isMarathi
                 ? 'नाव, ईमेल, मोबाईल, पद किंवा फ्लॅट शोधा...'
-                : 'Search name, email, mobile, designation or flat...'
+                : 'Search name, email, mobile, role or flat...'
             }
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
-        <div className="flex gap-1.5 overflow-x-auto">
-          {[
-            { key: 'ALL', mr: 'सर्व', en: 'All' },
-            { key: 'Committee', mr: 'कमिटी', en: 'Committee' },
-            { key: 'Resident', mr: 'रहिवासी', en: 'Resident' },
-            { key: 'Tenant', mr: 'भाडेकरू', en: 'Tenant' },
-          ].map((tf) => (
-            <button
-              key={tf.key}
-              type="button"
-              onClick={() => setTypeFilter(tf.key)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
-                typeFilter === tf.key
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200'
-              }`}
-            >
-              {isMarathi ? tf.mr : tf.en}
-            </button>
+        <select
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'सर्व रोल' : 'All Roles'}</option>
+          {roleOptions.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
           ))}
-        </div>
+        </select>
+
+        <select
+          value={floorFilter}
+          onChange={(e) => setFloorFilter(e.target.value)}
+          className="col-span-1 sm:col-span-2 px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+        >
+          {FLOOR_FILTERS.map((fl) => (
+            <option key={fl.key} value={fl.key}>
+              {isMarathi ? fl.mr : fl.en}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Member Type Chips */}
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        {[
+          { key: 'ALL', mr: 'सर्व', en: 'All' },
+          { key: 'Committee', mr: 'कमिटी', en: 'Committee' },
+          { key: 'Resident', mr: 'रहिवासी', en: 'Resident' },
+          { key: 'Tenant', mr: 'भाडेकरू', en: 'Tenant' },
+        ].map((tf) => (
+          <button
+            key={tf.key}
+            type="button"
+            onClick={() => setTypeFilter(tf.key)}
+            className={`px-3 py-1 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer ${
+              typeFilter === tf.key
+                ? 'bg-indigo-600 text-white'
+                : 'bg-white text-slate-600 border border-slate-200'
+            }`}
+          >
+            {isMarathi ? tf.mr : tf.en}
+          </button>
+        ))}
       </div>
 
       {/* Members Card List */}
@@ -466,7 +572,7 @@ export default function MembersManagementPage() {
             return (
               <div
                 key={member.id}
-                className="p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="p-3 sm:px-4 flex flex-wrap items-center justify-between gap-2.5 text-xs"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -538,7 +644,6 @@ export default function MembersManagementPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                  {/* Member Type */}
                   <select
                     value={mType}
                     onChange={(e) => handleMemberTypeChange(member.id, e.target.value)}
@@ -552,7 +657,6 @@ export default function MembersManagementPage() {
                     ))}
                   </select>
 
-                  {/* Access Role */}
                   <select
                     value={member.global_role || ROLES.MEMBERS}
                     onChange={(e) => handleRoleChange(member.id, e.target.value)}

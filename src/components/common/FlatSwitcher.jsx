@@ -12,12 +12,16 @@ export default function FlatSwitcher() {
 
   if (!flats || flats.length === 0) return null;
 
-  // Single flat: show clean static pill
+  // Single flat: compact on mobile ("104"), full label on sm+ ("Flat No. 104")
   if (flats.length === 1) {
     return (
-      <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">
-        <Building2 className="w-3.5 h-3.5" />
-        <span>
+      <div
+        title={`${t('flatLabel')} ${flats[0].flat_no}`}
+        className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] sm:text-xs font-bold shrink-0"
+      >
+        <Building2 className="w-3.5 h-3.5 shrink-0" />
+        <span className="sm:hidden">{flats[0].flat_no}</span>
+        <span className="hidden sm:inline">
           {t('flatLabel')} {flats[0].flat_no}
         </span>
       </div>
@@ -25,18 +29,22 @@ export default function FlatSwitcher() {
   }
 
   return (
-    <div className="relative">
+    <div className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600 text-white hover:bg-blue-700 shadow-sm text-xs font-bold transition cursor-pointer"
+        title={viewAllFlats ? (isMarathi ? 'सर्व फ्लॅट्स' : 'All Flats') : `${t('flatLabel')} ${activeFlat}`}
+        className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-blue-600 text-white hover:bg-blue-700 shadow-sm text-[11px] sm:text-xs font-bold transition cursor-pointer"
       >
         {viewAllFlats ? (
-          <Layers className="w-3.5 h-3.5" />
+          <Layers className="w-3.5 h-3.5 shrink-0" />
         ) : (
-          <Building2 className="w-3.5 h-3.5" />
+          <Building2 className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span>
+        <span className="sm:hidden">
+          {viewAllFlats ? (isMarathi ? 'सर्व' : 'All') : activeFlat}
+        </span>
+        <span className="hidden sm:inline">
           {viewAllFlats
             ? isMarathi
               ? 'सर्व फ्लॅट्स'
@@ -44,7 +52,7 @@ export default function FlatSwitcher() {
             : `${t('flatLabel')} ${activeFlat}`}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
 

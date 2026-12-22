@@ -76,6 +76,11 @@ const REPORT_TABS = [
 
 const REPORT_TAB_STORAGE_KEY = 'reports_active_tab_v1';
 const VALID_TAB_KEYS = new Set(REPORT_TABS.map((t) => t.key));
+const DATA_START_YEAR = 2013;
+
+function getCurrentYearStr() {
+  return String(new Date().getFullYear());
+}
 
 function readStoredReportTab() {
   try {
@@ -86,6 +91,10 @@ function readStoredReportTab() {
   }
 }
 
+function normalizeKey(val = '') {
+  return String(val || '').trim().toLowerCase();
+}
+
 export default function ReportsPage() {
   const { user, profile, activeRole, activeFlat, viewAllFlats, flats } = useAuth();
   const { isMarathi } = useLanguage();
@@ -94,12 +103,14 @@ export default function ReportsPage() {
   const reportContainerRef = useRef(null);
 
   const [activeTab, setActiveTab] = useState(readStoredReportTab);
-  const [yearFilter, setYearFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState(getCurrentYearStr);
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   const [records, setRecords] = useState([]);
   const [leases, setLeases] = useState([]);
   const [investments, setInvestments] = useState([]);
+  const [profilesByEmail, setProfilesByEmail] = useState({});
+  const [profilesById, setProfilesById] = useState({});
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -127,7 +138,7 @@ export default function ReportsPage() {
 
   const loadReportsData = useCallback(async () => {
     setLoading(true);
-    const [accRes, leaseRes, invRes] = await Promise.all([
+    const [accRes, leaseRes, invRes, profileRes] = await Promise.all([
       supabase
         .from('society_accounts')
         .select('*')
@@ -141,6 +152,9 @@ export default function ReportsPage() {
         .from('investments')
         .select('*')
         .order('start_date', { ascending: false }),
+      supabase
+        .from('user_profiles')
+        .select('id, email, full_name'),
     ]);
     setLoading(false);
 
@@ -155,6 +169,19 @@ export default function ReportsPage() {
 
     setLeases(leaseRes.error || !Array.isArray(leaseRes.data) ? [] : leaseRes.data);
     setInvestments(invRes.error || !Array.isArray(invRes.data) ? [] : invRes.data);
+
+    if (!profileRes.error && Array.isArray(profileRes.data)) {
+      const byEmail = {};
+      const byId = {};
+      profileRes.data.forEach((p) => {
+        const fullName = String(p?.full_name || '').trim();
+        if (!fullName) return;
+        if (p?.email) byEmail[normalizeKey(p.email)] = fullName;
+        if (p?.id) byId[String(p.id)] = fullName;
+      });
+      setProfilesByEmail(byEmail);
+      setProfilesById(byId);
+    }
   }, [isMarathi]);
 
   useEffect(() => {
@@ -162,11 +189,31 @@ export default function ReportsPage() {
   }, [loadReportsData]);
 
   const availableYears = useMemo(() => {
+    const currentYr = new Date().getFullYear();
+    let minYr = DATA_START_YEAR;
     const yrs = new Set();
+
+    for (let y = DATA_START_YEAR; y <= currentYr; y += 1) {
+      yrs.add(String(y));
+    }
+
     records.forEach((r) => {
-      if (r?.year) yrs.add(String(r.year));
-      if (r?.payment_year) yrs.add(String(r.payment_year));
+      const y1 = Number(r?.year);
+      const y2 = Number(r?.payment_year);
+      if (y1 >= 2000 && y1 <= currentYr + 1) {
+        yrs.add(String(y1));
+        if (y1 < minYr) minYr = y1;
+      }
+      if (y2 >= 2000 && y2 <= currentYr + 1) {
+        yrs.add(String(y2));
+        if (y2 < minYr) minYr = y2;
+      }
     });
+
+    for (let y = minYr; y <= currentYr; y += 1) {
+      yrs.add(String(y));
+    }
+
     return Array.from(yrs).sort((a, b) => Number(b) - Number(a));
   }, [records]);
 
@@ -210,7 +257,7 @@ export default function ReportsPage() {
             onChange={(e) => setYearFilter(e.target.value)}
             className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-bold text-slate-800 text-[11px] cursor-pointer"
           >
-            <option value="ALL">{isMarathi ? 'सर्व वर्षे' : 'All Years'}</option>
+            <option value="ALL">{isMarathi ? 'सर्व वर्षे (२०१३+)' : 'All Years (2013+)'}</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
                 {yr}
@@ -281,7 +328,7 @@ export default function ReportsPage() {
         })}
       </div>
 
-      {/* Active Report Body: hide duplicate inner toolbar & tighten KPI card height */}
+      {/* Active Report Body */}
       <div
         ref={reportContainerRef}
         className="reports-body [&>div>div:first-child]:hidden [&>div>.grid>div]:py-2 [&>div>.grid>div]:px-3"
@@ -293,6 +340,8 @@ export default function ReportsPage() {
             statusFilter={statusFilter}
             isMarathi={isMarathi}
             actorName={actorName}
+            profilesByEmail={profilesByEmail}
+            profilesById={profilesById}
           />
         )}
 
@@ -302,6 +351,8 @@ export default function ReportsPage() {
             yearFilter={yearFilter}
             isMarathi={isMarathi}
             actorName={actorName}
+            profilesByEmail={profilesByEmail}
+            profilesById={profilesById}
           />
         )}
 
@@ -311,6 +362,8 @@ export default function ReportsPage() {
             yearFilter={yearFilter}
             isMarathi={isMarathi}
             actorName={actorName}
+            profilesByEmail={profilesByEmail}
+            profilesById={profilesById}
           />
         )}
 

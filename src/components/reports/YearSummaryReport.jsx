@@ -1,12 +1,24 @@
 // src/components/reports/YearSummaryReport.jsx
-import React, { useMemo } from 'react';
-import { Download, Printer, CalendarRange } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Download, Printer, CalendarRange, Eye, Search, X } from 'lucide-react';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
 import { showSuccess, showWarning } from '../../utils/alert';
 
 function isCashMode(mode) {
-  return String(mode || '').trim().toLowerCase() === 'cash';
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash' || m === 'रोख';
+}
+
+function isTransferRow(row) {
+  const t = String(row?.type || '').trim().toLowerCase();
+  if (t === 'transfer' || t === 'contra') return true;
+  const m = String(row?.mode || '').trim().toLowerCase();
+  return m === 'cash to bank' || m === 'cash_to_bank' || m === 'bank to cash' || m === 'bank_to_cash';
+}
+
+function normalizeCode(val = '') {
+  return String(val || '').trim().toUpperCase();
 }
 
 export default function YearSummaryReport({
@@ -16,6 +28,11 @@ export default function YearSummaryReport({
   isMarathi = false,
   actorName = 'Admin',
 }) {
+  const [selectedYear, setSelectedYear] = useState(null);
+  const [modeTab, setModeTab] = useState('ALL'); // ALL | CASH | ONLINE
+  const [typeChip, setTypeChip] = useState('ALL'); // ALL | Income | Expense | Transfer
+  const [detailSearch, setDetailSearch] = useState('');
+
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
@@ -36,15 +53,18 @@ export default function YearSummaryReport({
           incomeOnline: 0,
           expenseCash: 0,
           expenseOnline: 0,
+          transferTotal: 0,
           pendingTotal: 0,
           requestedTotal: 0,
           txCount: 0,
+          transactions: [],
         });
       }
 
       const row = map.get(yr);
       const amt = Number(r?.amount) || 0;
       row.txCount += 1;
+      row.transactions.push(r);
 
       if (r?.status === 'Pending') {
         row.pendingTotal += amt;
@@ -52,6 +72,11 @@ export default function YearSummaryReport({
       }
       if (r?.status === 'Requested') {
         row.requestedTotal += amt;
+        return;
+      }
+
+      if (isTransferRow(r)) {
+        row.transferTotal += amt;
         return;
       }
 
@@ -73,6 +98,9 @@ export default function YearSummaryReport({
         const onlineNet = r.incomeOnline - r.expenseOnline;
         return {
           ...r,
+          transactions: r.transactions.sort((a, b) =>
+            String(b?.date || '').localeCompare(String(a?.date || ''))
+          ),
           incomeTotal,
           expenseTotal,
           cashNet,
@@ -82,6 +110,40 @@ export default function YearSummaryReport({
       })
       .sort((a, b) => Number(b.year) - Number(a.year));
   }, [records, yearFilter, statusFilter]);
+
+  const selectedYearRow = useMemo(
+    () => yearRows.find((r) => r.year === selectedYear) || null,
+    [yearRows, selectedYear]
+  );
+
+  const filteredModalTransactions = useMemo(() => {
+    if (!selectedYearRow) return [];
+    const q = detailSearch.trim().toLowerCase();
+
+    return selectedYearRow.transactions.filter((tx) => {
+      const txIsTransfer = isTransferRow(tx);
+
+      if (typeChip !== 'ALL') {
+        if (typeChip === 'Transfer' && !txIsTransfer) return false;
+        if (typeChip !== 'Transfer' && (txIsTransfer || tx?.type !== typeChip)) return false;
+      }
+
+      if (modeTab === 'CASH' && !isCashMode(tx?.mode) && !txIsTransfer) return false;
+      if (modeTab === 'ONLINE' && (isCashMode(tx?.mode) || txIsTransfer)) return false;
+
+      if (!q) return true;
+
+      return (
+        String(tx?.invoice_no || '').toLowerCase().includes(q) ||
+        String(tx?.transaction_ref || '').toLowerCase().includes(q) ||
+        String(tx?.category || '').toLowerCase().includes(q) ||
+        String(tx?.flat_no || '').toLowerCase().includes(q) ||
+        String(tx?.mode || '').toLowerCase().includes(q) ||
+        String(tx?.status || '').toLowerCase().includes(q) ||
+        String(tx?.date || '').toLowerCase().includes(q)
+      );
+    });
+  }, [selectedYearRow, modeTab, typeChip, detailSearch]);
 
   const totals = useMemo(() => {
     return yearRows.reduce(
@@ -122,6 +184,7 @@ export default function YearSummaryReport({
       Expense_Cash: r.expenseCash,
       Expense_Online: r.expenseOnline,
       Expense_Total: r.expenseTotal,
+      Transfer_Total: r.transferTotal,
       Cash_Net: r.cashNet,
       Online_Net: r.onlineNet,
       Net_Balance: r.netBalance,
@@ -132,12 +195,34 @@ export default function YearSummaryReport({
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
-  const handlePrint = () => {
+  const handleExportModalExcel = () => {
+    if (!selectedYearRow || filteredModalTransactions.length === 0) {
+      showWarning(isMarathi ? 'एक्सपोर्टसाठी नोंदी नाहीत' : 'No transactions to export');
+      return;
+    }
+    const rows = filteredModalTransactions.map((tx) => ({
+      Year: selectedYearRow.year,
+      Date: tx.date || '',
+      Invoice_No: normalizeCode(tx.invoice_no),
+      Transaction_Ref: normalizeCode(tx.transaction_ref),
+      Type: tx.type || '',
+      Category: tx.category || '',
+      Flat_No: tx.flat_no || '',
+      Mode: tx.mode || '',
+      Status: tx.status || '',
+      Amount: Number(tx.amount) || 0,
+      Description: tx.description || '',
+    }));
+    const ok = exportRowsToExcelCsv(rows, `year-${selectedYearRow.year}-transactions`);
+    if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
+  };
+
+  const openPrintWindow = (rowsToPrint, title, subtitle) => {
     const win = window.open('', '_blank', 'width=980,height=740');
     if (!win) return;
     const stamp = formatReportTimestamp();
 
-    const bodyRows = yearRows
+    const bodyRows = rowsToPrint
       .map(
         (r) => `
           <tr>
@@ -147,6 +232,7 @@ export default function YearSummaryReport({
             <td style="text-align:right;">${formatINR(r.incomeOnline)}</td>
             <td style="text-align:right;">${formatINR(r.expenseCash)}</td>
             <td style="text-align:right;">${formatINR(r.expenseOnline)}</td>
+            <td style="text-align:right;">${formatINR(r.transferTotal)}</td>
             <td style="text-align:right; font-weight:700;">${formatINR(r.netBalance)}</td>
             <td style="text-align:right;">${formatINR(r.pendingTotal)}</td>
           </tr>
@@ -159,7 +245,7 @@ export default function YearSummaryReport({
       <html lang="mr">
         <head>
           <meta charset="utf-8" />
-          <title>Year-wise Cash &amp; Online Report</title>
+          <title>${title}</title>
           <style>
             @page { size: A4 landscape; margin: 10mm; }
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
@@ -172,8 +258,8 @@ export default function YearSummaryReport({
           </style>
         </head>
         <body>
-          <h2>कोकण वैभव चाळ कमिटी — Year-wise Cash &amp; Online Report</h2>
-          <div class="sub">Scope: Year=${yearFilter} • Status=${statusFilter}</div>
+          <h2>${title}</h2>
+          <div class="sub">${subtitle}</div>
           <table>
             <thead>
               <tr>
@@ -183,6 +269,7 @@ export default function YearSummaryReport({
                 <th style="text-align:right;">Income Online</th>
                 <th style="text-align:right;">Expense Cash</th>
                 <th style="text-align:right;">Expense Online</th>
+                <th style="text-align:right;">Transfer</th>
                 <th style="text-align:right;">Net Balance</th>
                 <th style="text-align:right;">Pending</th>
               </tr>
@@ -193,6 +280,73 @@ export default function YearSummaryReport({
             <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
+        </body>
+      </html>
+    `);
+    win.document.close();
+    win.focus();
+    setTimeout(() => {
+      win.print();
+      win.close();
+    }, 300);
+  };
+
+  const openModalPrint = () => {
+    if (!selectedYearRow) return;
+    const win = window.open('', '_blank', 'width=980,height=740');
+    if (!win) return;
+    const stamp = formatReportTimestamp();
+    const txRowsHtml = filteredModalTransactions
+      .map(
+        (tx) => `
+          <tr>
+            <td>${tx.date || '-'}</td>
+            <td>${normalizeCode(tx.invoice_no) || '-'}</td>
+            <td>${normalizeCode(tx.transaction_ref) || '-'}</td>
+            <td>${tx.type || '-'}</td>
+            <td>${tx.category || '-'}${tx.flat_no ? ` (Flat ${tx.flat_no})` : ''}</td>
+            <td>${tx.mode || '-'}</td>
+            <td>${tx.status || '-'}</td>
+            <td style="text-align:right; font-weight:700;">${formatINR(tx.amount)}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    win.document.write(`
+      <!doctype html>
+      <html lang="mr">
+        <head>
+          <meta charset="utf-8" />
+          <title>Year ${selectedYearRow.year} Transactions</title>
+          <style>
+            @page { size: A4 portrait; margin: 12mm; }
+            body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
+            h2 { margin:0 0 4px; color:#1e3a8a; font-size:17px; }
+            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            table { width:100%; border-collapse:collapse; font-size:10px; }
+            th, td { border:1px solid #cbd5e1; padding:5px 6px; }
+            th { background:#f1f5f9; text-align:left; }
+          </style>
+        </head>
+        <body>
+          <h2>Year ${selectedYearRow.year} — Transactions Statement</h2>
+          <div class="sub">Net: ${formatINR(selectedYearRow.netBalance)} • Filter: ${modeTab} / ${typeChip} • Printed by: ${actorName} (${stamp})</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>INV</th>
+                <th>Txn Ref</th>
+                <th>Type</th>
+                <th>Category / Flat</th>
+                <th>Mode</th>
+                <th>Status</th>
+                <th style="text-align:right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody>${txRowsHtml}</tbody>
+          </table>
         </body>
       </html>
     `);
@@ -218,8 +372,8 @@ export default function YearSummaryReport({
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
-                ? 'जमा, खर्च, रोख/ऑनलाइन विभागणी व निव्वळ शिल्लक'
-                : 'Income, expense, cash/online split & net balance by year'}
+                ? 'तपशिलासाठी कोणत्याही वर्षावर क्लिक करा'
+                : 'Click any year row to inspect transactions'}
             </p>
           </div>
         </div>
@@ -235,7 +389,13 @@ export default function YearSummaryReport({
           </button>
           <button
             type="button"
-            onClick={handlePrint}
+            onClick={() =>
+              openPrintWindow(
+                yearRows,
+                'कोकण वैभव चाळ कमिटी — Year-wise Cash & Online Report',
+                `Scope: Year=${yearFilter} • Status=${statusFilter}`
+              )
+            }
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -307,19 +467,29 @@ export default function YearSummaryReport({
               <th className="px-3 py-2.5 text-right">Expense Cash</th>
               <th className="px-3 py-2.5 text-right">Expense Online</th>
               <th className="px-3 py-2.5 text-right">Net Balance</th>
-              <th className="px-3.5 py-2.5 text-right">Pending</th>
+              <th className="px-3 py-2.5 text-right">Pending</th>
+              <th className="px-3 py-2.5 text-center">Details</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {yearRows.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-6 text-center text-slate-400">
+                <td colSpan={9} className="p-6 text-center text-slate-400">
                   {isMarathi ? 'अहवालासाठी नोंदी नाहीत.' : 'No records for selected filters.'}
                 </td>
               </tr>
             ) : (
               yearRows.map((r) => (
-                <tr key={r.year} className="hover:bg-slate-50/70">
+                <tr
+                  key={r.year}
+                  onClick={() => {
+                    setSelectedYear(r.year);
+                    setModeTab('ALL');
+                    setTypeChip('ALL');
+                    setDetailSearch('');
+                  }}
+                  className="hover:bg-indigo-50/50 cursor-pointer transition"
+                >
                   <td className="px-3.5 py-2.5 font-black text-slate-900">{fmtNum(r.year)}</td>
                   <td className="px-3 py-2.5 text-center text-slate-600 tabular-nums">
                     {fmtNum(r.txCount)}
@@ -343,8 +513,14 @@ export default function YearSummaryReport({
                   >
                     {fmtAmt(r.netBalance)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-amber-700 font-bold tabular-nums">
+                  <td className="px-3 py-2.5 text-right text-amber-700 font-bold tabular-nums">
                     {fmtAmt(r.pendingTotal)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-bold">
+                      <Eye className="w-3 h-3" />
+                      {fmtNum(r.transactions.length)}
+                    </span>
                   </td>
                 </tr>
               ))
@@ -356,7 +532,17 @@ export default function YearSummaryReport({
       {/* Mobile Cards */}
       <div className="md:hidden space-y-2">
         {yearRows.map((r) => (
-          <div key={r.year} className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5">
+          <button
+            key={r.year}
+            type="button"
+            onClick={() => {
+              setSelectedYear(r.year);
+              setModeTab('ALL');
+              setTypeChip('ALL');
+              setDetailSearch('');
+            }}
+            className="w-full text-left bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5 cursor-pointer"
+          >
             <div className="flex items-center justify-between">
               <span className="text-sm font-black text-slate-900">{fmtNum(r.year)}</span>
               <span
@@ -373,9 +559,192 @@ export default function YearSummaryReport({
               <div>Expense Cash: <strong>{fmtAmt(r.expenseCash)}</strong></div>
               <div>Expense Online: <strong>{fmtAmt(r.expenseOnline)}</strong></div>
             </div>
-          </div>
+          </button>
         ))}
       </div>
+
+      {/* Year Transactions Popup Modal */}
+      {selectedYearRow && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3">
+          <div className="w-full max-w-4xl max-h-[85vh] rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  {isMarathi
+                    ? `वर्ष ${fmtNum(selectedYearRow.year)} — व्यवहार तपशील`
+                    : `Year ${selectedYearRow.year} — Transactions`}
+                </h3>
+                <p className="text-[11px] text-slate-300 tabular-nums">
+                  Income: {fmtAmt(selectedYearRow.incomeTotal)} • Expense:{' '}
+                  {fmtAmt(selectedYearRow.expenseTotal)} • Net:{' '}
+                  {fmtAmt(selectedYearRow.netBalance)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportModalExcel}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openModalPrint}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedYear(null)}
+                  className="p-1 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'ALL', label: isMarathi ? 'सर्व' : 'All' },
+                  { key: 'CASH', label: 'Cash' },
+                  { key: 'ONLINE', label: 'Online' },
+                ].map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setModeTab(m.key)}
+                    className={`px-2.5 py-1 rounded-xl font-extrabold cursor-pointer ${
+                      modeTab === m.key
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+
+                <span className="text-slate-300">|</span>
+
+                {[
+                  { key: 'ALL', label: isMarathi ? 'सर्व प्रकार' : 'All Types' },
+                  { key: 'Income', label: isMarathi ? 'जमा (Income)' : 'Income' },
+                  { key: 'Expense', label: isMarathi ? 'खर्च (Expense)' : 'Expense' },
+                  { key: 'Transfer', label: 'Transfer' },
+                ].map((tc) => (
+                  <button
+                    key={tc.key}
+                    type="button"
+                    onClick={() => setTypeChip(tc.key)}
+                    className={`px-2.5 py-1 rounded-xl font-bold cursor-pointer ${
+                      typeChip === tc.key
+                        ? tc.key === 'Income'
+                          ? 'bg-emerald-600 text-white'
+                          : tc.key === 'Expense'
+                          ? 'bg-rose-600 text-white'
+                          : tc.key === 'Transfer'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 text-white'
+                        : 'bg-white border border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {tc.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={detailSearch}
+                  onChange={(e) => setDetailSearch(e.target.value)}
+                  placeholder={
+                    isMarathi ? 'INV, Ref, Flat किंवा कॅटेगरी...' : 'Search INV, Ref, flat, category...'
+                  }
+                  className="w-full pl-8 pr-2.5 py-1 rounded-xl border border-slate-200 bg-white text-[11px]"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-y-auto p-3">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
+                  <tr>
+                    <th className="py-2 px-2">Date</th>
+                    <th className="py-2 px-2">INV / Ref</th>
+                    <th className="py-2 px-2">Type</th>
+                    <th className="py-2 px-2">Category / Flat</th>
+                    <th className="py-2 px-2">Mode</th>
+                    <th className="py-2 px-2">Status</th>
+                    <th className="py-2 px-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredModalTransactions.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-4 text-center text-slate-400">
+                        {isMarathi ? 'या फिल्टरमध्ये नोंदी नाहीत.' : 'No transactions in this filter.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredModalTransactions.map((tx) => {
+                      const txIsTransfer = isTransferRow(tx);
+                      const isIncome = tx?.type === 'Income';
+                      const invStr = normalizeCode(tx?.invoice_no);
+                      const refStr = normalizeCode(tx?.transaction_ref);
+
+                      return (
+                        <tr key={tx.id || `${tx.date}-${tx.invoice_no}-${tx.amount}`}>
+                          <td className="py-1.5 px-2 whitespace-nowrap">{tx.date || '-'}</td>
+                          <td className="py-1.5 px-2 whitespace-nowrap font-mono font-bold text-slate-700">
+                            {invStr || '-'}
+                            {refStr ? ` • ${refStr}` : ''}
+                          </td>
+                          <td className="py-1.5 px-2 font-bold">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                txIsTransfer
+                                  ? 'bg-sky-50 text-sky-700'
+                                  : isIncome
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {tx.type || '-'}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            {tx.category || '-'}
+                            {tx.flat_no ? ` • Flat ${fmtNum(tx.flat_no)}` : ''}
+                          </td>
+                          <td className="py-1.5 px-2">{tx.mode || '-'}</td>
+                          <td className="py-1.5 px-2">{tx.status || '-'}</td>
+                          <td
+                            className={`py-1.5 px-2 text-right font-extrabold tabular-nums ${
+                              txIsTransfer
+                                ? 'text-sky-700'
+                                : isIncome
+                                ? 'text-emerald-700'
+                                : 'text-rose-700'
+                            }`}
+                          >
+                            {txIsTransfer ? '⇄' : isIncome ? '+' : '-'} {fmtAmt(tx.amount)}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

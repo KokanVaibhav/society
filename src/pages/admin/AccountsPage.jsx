@@ -73,6 +73,26 @@ function normalizeInvoiceNo(inv = '') {
   return String(inv || '').trim().toUpperCase();
 }
 
+function normalizeKey(val = '') {
+  return String(val || '').trim().toLowerCase();
+}
+
+function normalizeFlatToken(val = '') {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(flat|rm|room|unit|खोली|फ्लॅट)\s*#?\s*/i, '')
+    .trim();
+}
+
+function getRowYear(row) {
+  if (row?.date) {
+    const m = String(row.date).match(/^(\d{4})-/);
+    if (m) return m[1];
+  }
+  return row?.year ? String(row.year) : '';
+}
+
 export default function AccountsPage() {
   const { user, profile, activeRole } = useAuth();
   const { isMarathi } = useLanguage();
@@ -83,43 +103,63 @@ export default function AccountsPage() {
   const canEditAccounts = isSuperadmin || Boolean(canEdit('accounts'));
   const canApproveAccounts = isSuperadmin || Boolean(canApprove('accounts'));
 
-  const actorName = profile?.full_name || user?.email || activeRole || 'Admin';
+  const actorEmail = user?.email || profile?.email || activeRole || 'Admin';
   const actorId = user?.id || null;
 
   const [entries, setEntries] = useState([]);
+  const [profilesByEmail, setProfilesByEmail] = useState({});
+  const [profilesById, setProfilesById] = useState({});
   const [societyFlats, setSocietyFlats] = useState(SOCIETY_ROOMS_88);
   const [loading, setLoading] = useState(false);
 
-  // Filters & Pagination
+  // Filters & Pagination (Default year = current year from date)
   const [search, setSearch] = useState('');
+  const [flatFilter, setFlatFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [modeBucket, setModeBucket] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState(() => String(getSystemYear()));
   const [userFilter, setUserFilter] = useState('ALL');
   const [page, setPage] = useState(1);
 
-  // Modals & Custom Categories
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [entryFormInitial, setEntryFormInitial] = useState(buildEmptyEntryForm);
   const [customCategories, setCustomCategories] = useState({ Income: [], Expense: [] });
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
+
+  const resolveCreatorName = useCallback(
+    (row) => {
+      const emailKey = normalizeKey(row?.created_by);
+      if (emailKey && profilesByEmail[emailKey]) {
+        return profilesByEmail[emailKey];
+      }
+      if (row?.created_by_id && profilesById[String(row.created_by_id)]) {
+        return profilesById[String(row.created_by_id)];
+      }
+      return String(row?.created_by || '').trim();
+    },
+    [profilesByEmail, profilesById]
+  );
+
+  const resolveCreatorFilterKey = useCallback((row) => {
+    const emailKey = normalizeKey(row?.created_by);
+    if (emailKey) return emailKey;
+    if (row?.created_by_id) return `id:${String(row.created_by_id)}`;
+    return '';
+  }, []);
 
   const isOwnerRow = useCallback(
     (row) => {
       if (row.created_by_id && actorId) {
         return String(row.created_by_id) === String(actorId);
       }
-      if (row.created_by) {
-        return (
-          String(row.created_by).trim().toLowerCase() ===
-          String(actorName).trim().toLowerCase()
-        );
+      if (row.created_by && user?.email) {
+        return normalizeKey(row.created_by) === normalizeKey(user.email);
       }
       return false;
     },
-    [actorId, actorName]
+    [actorId, user?.email]
   );
 
   const canFullEditRow = useCallback(
@@ -144,13 +184,14 @@ export default function AccountsPage() {
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
-    const [{ data, error }, { data: flatRows }] = await Promise.all([
+    const [{ data, error }, { data: flatRows }, { data: profileRows }] = await Promise.all([
       supabase
         .from('society_accounts')
         .select('*')
         .neq('status', 'Deleted')
         .order('date', { ascending: false }),
       supabase.from('user_flats').select('flat_no'),
+      supabase.from('user_profiles').select('id, email, full_name'),
     ]);
 
     setLoading(false);
@@ -159,6 +200,18 @@ export default function AccountsPage() {
       return;
     }
     setEntries(Array.isArray(data) ? data : []);
+
+    if (Array.isArray(profileRows)) {
+      const byEmail = {};
+      const byId = {};
+      profileRows.forEach((p) => {
+        const name = String(p.full_name || '').trim();
+        if (p.email && name) byEmail[normalizeKey(p.email)] = name;
+        if (p.id && name) byId[String(p.id)] = name;
+      });
+      setProfilesByEmail(byEmail);
+      setProfilesById(byId);
+    }
 
     if (Array.isArray(flatRows) && flatRows.length > 0) {
       const dbFlats = flatRows.map((r) => String(r.flat_no || '').trim()).filter(Boolean);
@@ -169,6 +222,12 @@ export default function AccountsPage() {
   useEffect(() => {
     loadEntries();
   }, [loadEntries]);
+
+  const sortedFlats = useMemo(() => {
+    return Array.from(new Set(societyFlats.map((f) => String(f).trim()).filter(Boolean))).sort(
+      (a, b) => a.localeCompare(b, undefined, { numeric: true })
+    );
+  }, [societyFlats]);
 
   const categoriesByType = useMemo(() => {
     const incSet = new Set([...DEFAULT_INCOME_CATEGORIES, ...customCategories.Income]);
@@ -193,35 +252,51 @@ export default function AccountsPage() {
   );
 
   const availableYears = useMemo(() => {
-    const years = new Set();
+    const years = new Set([String(getSystemYear())]);
     entries.forEach((e) => {
-      if (e.year) years.add(String(e.year));
+      const yr = getRowYear(e);
+      if (yr) years.add(yr);
     });
     return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [entries]);
 
   const availableUsers = useMemo(() => {
-    const usersSet = new Set();
+    const map = new Map();
     entries.forEach((e) => {
-      const creator = String(e.created_by || '').trim();
-      if (creator) usersSet.add(creator);
+      const key = resolveCreatorFilterKey(e);
+      if (!key) return;
+      const label = resolveCreatorName(e) || String(e.created_by || '').trim();
+      if (!map.has(key)) map.set(key, label);
     });
-    return Array.from(usersSet).sort((a, b) => a.localeCompare(b));
-  }, [entries]);
+    return Array.from(map.entries())
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [entries, resolveCreatorFilterKey, resolveCreatorName]);
 
   const filteredEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const rawQ = search.trim().toLowerCase();
+    const flatQueryMatch = rawQ.match(/^(?:flat|rm|room|unit|खोली|फ्लॅट)\s*#?\s*([a-z0-9-]+)$/i);
+    const exactFlatSearch = flatQueryMatch ? normalizeFlatToken(flatQueryMatch[1]) : '';
+    const selectedFlatNorm = flatFilter !== 'ALL' ? normalizeFlatToken(flatFilter) : '';
+
     return entries.filter((item) => {
       if (typeFilter !== 'ALL' && item.type !== typeFilter) return false;
       if (categoryFilter !== 'ALL' && String(item.category || '') !== categoryFilter) return false;
       if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
-      if (yearFilter !== 'ALL' && String(item.year) !== String(yearFilter)) return false;
+
+      if (yearFilter !== 'ALL') {
+        const rowYr = getRowYear(item);
+        if (rowYr !== String(yearFilter)) return false;
+      }
+
+      const itemFlatNorm = normalizeFlatToken(item.flat_no);
+      if (selectedFlatNorm && itemFlatNorm !== selectedFlatNorm) return false;
 
       if (userFilter !== 'ALL') {
-        const creator = String(item.created_by || '').trim();
+        const creatorKey = resolveCreatorFilterKey(item);
         if (userFilter === 'UNASSIGNED') {
-          if (creator) return false;
-        } else if (creator !== userFilter) {
+          if (creatorKey) return false;
+        } else if (creatorKey !== userFilter) {
           return false;
         }
       }
@@ -229,20 +304,40 @@ export default function AccountsPage() {
       if (modeBucket === 'CASH' && !isCashMode(item.mode)) return false;
       if (modeBucket === 'ONLINE' && !isOnlineMode(item.mode)) return false;
 
-      if (!q) return true;
+      if (!rawQ) return true;
+
+      if (exactFlatSearch) {
+        return itemFlatNorm === exactFlatSearch;
+      }
+
+      const creatorLabel = resolveCreatorName(item).toLowerCase();
 
       return (
-        String(item.invoice_no || '').toLowerCase().includes(q) ||
-        String(item.category || '').toLowerCase().includes(q) ||
-        String(item.flat_no || '').toLowerCase().includes(q) ||
-        String(item.mode || '').toLowerCase().includes(q) ||
-        String(item.status || '').toLowerCase().includes(q) ||
-        String(item.description || '').toLowerCase().includes(q) ||
-        String(item.note || '').toLowerCase().includes(q) ||
-        String(item.created_by || '').toLowerCase().includes(q)
+        String(item.invoice_no || '').toLowerCase().includes(rawQ) ||
+        String(item.transaction_ref || '').toLowerCase().includes(rawQ) ||
+        String(item.category || '').toLowerCase().includes(rawQ) ||
+        itemFlatNorm === rawQ ||
+        String(item.mode || '').toLowerCase().includes(rawQ) ||
+        String(item.status || '').toLowerCase().includes(rawQ) ||
+        String(item.description || '').toLowerCase().includes(rawQ) ||
+        String(item.note || '').toLowerCase().includes(rawQ) ||
+        String(item.created_by || '').toLowerCase().includes(rawQ) ||
+        creatorLabel.includes(rawQ)
       );
     });
-  }, [entries, search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter, userFilter]);
+  }, [
+    entries,
+    search,
+    flatFilter,
+    typeFilter,
+    modeBucket,
+    categoryFilter,
+    statusFilter,
+    yearFilter,
+    userFilter,
+    resolveCreatorFilterKey,
+    resolveCreatorName,
+  ]);
 
   const summary = useMemo(() => {
     let incomeTotal = 0;
@@ -256,6 +351,7 @@ export default function AccountsPage() {
     let pendingOnline = 0;
 
     filteredEntries.forEach((row) => {
+      if (String(row.type || '').toLowerCase() === 'transfer') return;
       const amt = Number(row.amount) || 0;
       const cash = isCashMode(row.mode);
       const online = isOnlineMode(row.mode);
@@ -300,13 +396,23 @@ export default function AccountsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [search, typeFilter, modeBucket, categoryFilter, statusFilter, yearFilter, userFilter]);
+  }, [
+    search,
+    flatFilter,
+    typeFilter,
+    modeBucket,
+    categoryFilter,
+    statusFilter,
+    yearFilter,
+    userFilter,
+  ]);
 
   const handleOpenCreate = () => {
     if (!canEditAccounts) return;
     const base = buildEmptyEntryForm();
     setEntryFormInitial({
       ...base,
+      transaction_ref: '',
       category: categoriesByType.Income[0] || 'Annual Fee',
     });
     setEntryModalOpen(true);
@@ -318,6 +424,7 @@ export default function AccountsPage() {
     setEntryFormInitial({
       id: row.id,
       invoice_no: normalizeInvoiceNo(row.invoice_no || ''),
+      transaction_ref: normalizeInvoiceNo(row.transaction_ref || ''),
       year: String(row.year || sysYr),
       payment_year: isSuperadmin ? String(row.payment_year || sysYr) : sysYr,
       type: row.type || 'Income',
@@ -350,9 +457,7 @@ export default function AccountsPage() {
         : `Mark ${toProperCase(row.category)} (${formatINR(row.amount)}) as Paid?`,
       input: 'text',
       inputLabel: isMarathi ? 'बदलाचे कारण (अनिवार्य)' : 'Reason for Paid mark (Required)',
-      inputPlaceholder: isMarathi
-        ? 'उदा. बँक/UPI खात्यात रक्कम जमा झाली'
-        : 'e.g. Received in bank / UPI',
+      inputPlaceholder: isMarathi ? 'उदा. बँक/UPI खात्यात रक्कम जमा झाली' : 'e.g. Received in bank / UPI',
       inputValidator: (value) => {
         if (!value || value.trim().length < 5) {
           return isMarathi
@@ -372,7 +477,7 @@ export default function AccountsPage() {
     if (!res.isConfirmed) return;
 
     const cleanReason = res.value.trim();
-    const auditReason = `${cleanReason} (Paid marked by ${actorName})`;
+    const auditReason = `${cleanReason} (Paid marked by ${actorEmail})`;
 
     const { error } = await supabase
       .from('society_accounts')
@@ -383,7 +488,7 @@ export default function AccountsPage() {
           ? Number(row.payment_year) || Number(getSystemYear())
           : Number(getSystemYear()),
         updated_date: new Date().toISOString(),
-        updated_by: actorName,
+        updated_by: actorEmail,
         last_edit_reason: auditReason,
       })
       .eq('id', row.id);
@@ -433,7 +538,7 @@ export default function AccountsPage() {
       .update({
         status: 'Deleted',
         updated_date: new Date().toISOString(),
-        updated_by: actorName,
+        updated_by: actorEmail,
         last_edit_reason: res.value.trim(),
       })
       .eq('id', row.id);
@@ -489,7 +594,7 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* Summary Cards: Horizontal scroll without scrollbar on Mobile, 3-col Grid on Desktop */}
+      {/* Summary Cards */}
       <div className="flex sm:grid sm:grid-cols-3 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
         <button
           type="button"
@@ -569,7 +674,7 @@ export default function AccountsPage() {
       </div>
 
       {/* Filter Strip */}
-      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-1.5 sm:gap-2 text-xs">
+      <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-8 gap-1.5 sm:gap-2 text-xs">
         <div className="relative col-span-2 sm:col-span-3 lg:col-span-2">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
@@ -578,12 +683,25 @@ export default function AccountsPage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               isMarathi
-                ? 'कॅटेगरी, रूम, पावती, यूजर किंवा तपशील शोधा...'
-                : 'Search category, room, invoice, user, details...'
+                ? 'फ्लॅट १, UTR/Ref, कॅटेगरी, यूजर...'
+                : 'Flat 1, UTR/Ref, category, user...'
             }
             className="w-full pl-8 pr-2.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
+
+        <select
+          value={flatFilter}
+          onChange={(e) => setFlatFilter(e.target.value)}
+          className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'सर्व फ्लॅट्स' : 'All Flats'}</option>
+          {sortedFlats.map((rm) => (
+            <option key={rm} value={rm}>
+              {isMarathi ? `फ्लॅट ${fmtNum(rm)}` : `Flat ${rm}`}
+            </option>
+          ))}
+        </select>
 
         <select
           value={categoryFilter}
@@ -604,9 +722,9 @@ export default function AccountsPage() {
           className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
         >
           <option value="ALL">{isMarathi ? 'सर्व यूजर' : 'All Users'}</option>
-          {availableUsers.map((uName) => (
-            <option key={uName} value={uName}>
-              {uName}
+          {availableUsers.map((u) => (
+            <option key={u.key} value={u.key}>
+              {u.label}
             </option>
           ))}
           <option value="UNASSIGNED">{isMarathi ? 'नोंद नसलेले' : 'Unassigned'}</option>
@@ -627,9 +745,10 @@ export default function AccountsPage() {
           onChange={(e) => setTypeFilter(e.target.value)}
           className="px-2 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
         >
-          <option value="ALL">{isMarathi ? 'जमा / खर्च' : 'In / Out'}</option>
+          <option value="ALL">{isMarathi ? 'प्रकार' : 'Type'}</option>
           <option value="Income">Income</option>
           <option value="Expense">Expense</option>
+          <option value="Transfer">Transfer</option>
         </select>
 
         <div className="flex gap-1.5">
@@ -649,7 +768,7 @@ export default function AccountsPage() {
             onChange={(e) => setYearFilter(e.target.value)}
             className="flex-1 px-1.5 py-1 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
           >
-            <option value="ALL">{isMarathi ? 'वर्ष' : 'Year'}</option>
+            <option value="ALL">{isMarathi ? 'सर्व वर्षे' : 'All Years'}</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
                 {fmtNum(yr)}
@@ -659,7 +778,7 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {/* Entries List: Fixed-column alignment on Desktop (md:), clean card on Mobile */}
+      {/* Entries List */}
       <div className="space-y-2 md:space-y-1">
         {loading ? (
           <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 p-5 text-center text-xs font-semibold text-slate-500">
@@ -671,6 +790,7 @@ export default function AccountsPage() {
           </div>
         ) : (
           paginatedEntries.map((row) => {
+            const isTransfer = String(row.type || '').toLowerCase() === 'transfer';
             const isIncome = row.type === 'Income';
             const isPending = row.status === 'Pending';
             const isRequested = row.status === 'Requested';
@@ -678,20 +798,29 @@ export default function AccountsPage() {
             const allowEdit = canFullEditRow(row);
             const allowMarkPaid = isPending && canMarkPaidRow(row);
             const invoiceUpper = normalizeInvoiceNo(row.invoice_no);
+            const txnRefUpper = normalizeInvoiceNo(row.transaction_ref);
+            const creatorDisplay = resolveCreatorName(row);
+
+            const typeBadgeClass = isTransfer
+              ? 'bg-sky-50 text-sky-700'
+              : isIncome
+              ? 'bg-emerald-50 text-emerald-700'
+              : 'bg-rose-50 text-rose-700';
+
+            const amountToneClass = isTransfer
+              ? 'text-sky-700'
+              : isIncome
+              ? 'text-emerald-700'
+              : 'text-rose-700';
 
             return (
               <div
                 key={row.id}
                 className="bg-white rounded-xl border border-slate-200/90 px-3 py-2 md:px-3 md:py-1.5 flex flex-col md:flex-row md:items-center justify-between gap-1.5 md:gap-3 text-xs shadow-2xs"
               >
-                {/* Left side: Badge + Category + Room + Date/Invoice + Description/Note */}
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                        isIncome ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
-                      }`}
-                    >
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${typeBadgeClass}`}>
                       {row.type}
                     </span>
                     <span className="font-extrabold text-slate-900">
@@ -699,13 +828,18 @@ export default function AccountsPage() {
                     </span>
                     {row.flat_no && (
                       <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-                        {isMarathi ? 'रूम' : 'Rm'} {fmtNum(row.flat_no)}
+                        {isMarathi ? `फ्लॅट ${fmtNum(row.flat_no)}` : `Flat ${row.flat_no}`}
+                      </span>
+                    )}
+                    {txnRefUpper && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                        Ref: {txnRefUpper}
                       </span>
                     )}
                     <span className="text-[10px] text-slate-400 font-semibold">
                       {row.date || '-'}
                       {invoiceUpper ? ` • ${invoiceUpper}` : ''}
-                      {row.created_by ? ` • ${row.created_by}` : ''}
+                      {creatorDisplay ? ` • ${creatorDisplay}` : ''}
                     </span>
                   </div>
 
@@ -728,15 +862,12 @@ export default function AccountsPage() {
                   )}
                 </div>
 
-                {/* Right side: Fixed-width columns on Desktop so Amounts & Badges align vertically */}
                 <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 border-t md:border-t-0 pt-1.5 md:pt-0 border-slate-100">
                   <div className="flex items-center gap-1.5 sm:gap-2">
                     <span
-                      className={`text-xs sm:text-sm font-black tabular-nums whitespace-nowrap md:w-[100px] md:text-right ${
-                        isIncome ? 'text-emerald-700' : 'text-rose-700'
-                      }`}
+                      className={`text-xs sm:text-sm font-black tabular-nums whitespace-nowrap md:w-[100px] md:text-right ${amountToneClass}`}
                     >
-                      {isIncome ? '+' : '-'} {fmtAmt(row.amount)}
+                      {isTransfer ? '⇄' : isIncome ? '+' : '-'} {fmtAmt(row.amount)}
                     </span>
 
                     <span
@@ -766,7 +897,7 @@ export default function AccountsPage() {
                       isMarathi={isMarathi}
                       isSuperadmin={isSuperadmin}
                       getSystemYear={getSystemYear}
-                      actorName={actorName}
+                      actorName={actorEmail}
                       onSuccess={loadEntries}
                     />
                   )}
@@ -852,7 +983,7 @@ export default function AccountsPage() {
         societyFlats={societyFlats}
         isMarathi={isMarathi}
         isSuperadmin={isSuperadmin}
-        actorName={actorName}
+        actorName={actorEmail}
         actorId={actorId}
         onSaved={loadEntries}
       />
@@ -864,7 +995,7 @@ export default function AccountsPage() {
           entries={entries}
           societyFlats={societyFlats}
           isMarathi={isMarathi}
-          actorName={actorName}
+          actorName={actorEmail}
           onCreated={loadEntries}
         />
       )}

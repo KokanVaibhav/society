@@ -644,3 +644,151 @@ export function printPollResultPdf({
   return true;
 }
 
+export function printRentNocReport({
+  records = [],
+  printedBy = 'Admin',
+  scopeLabel = 'All',
+  isMarathi = false,
+  title = 'Rent & NOC Report',
+  sortBy = 'year', // 'year' | 'flat'
+} = {}) {
+  const win = window.open('', '_blank', 'width=1040,height=760');
+  if (!win) return false;
+
+  const timestamp = formatAuditTimestamp();
+  const list = [...(Array.isArray(records) ? records : [])];
+
+  const getPrimaryYear = (rec) => {
+    const first = String(rec?.financial_year || '').split(',')[0].trim();
+    const num = Number(first);
+    return Number.isFinite(num) ? num : 0;
+  };
+
+  const compareFlat = (a, b) =>
+    String(a?.flat_no || '').localeCompare(String(b?.flat_no || ''), undefined, {
+      numeric: true,
+    });
+
+  list.sort((a, b) => {
+    if (sortBy === 'flat') {
+      const flatCmp = compareFlat(a, b);
+      if (flatCmp !== 0) return flatCmp;
+      return getPrimaryYear(b) - getPrimaryYear(a);
+    }
+    const yearCmp = getPrimaryYear(b) - getPrimaryYear(a);
+    if (yearCmp !== 0) return yearCmp;
+    return compareFlat(a, b);
+  });
+
+  const totalNoc = list.reduce((sum, r) => sum + (Number(r.noc_amount) || 2000), 0);
+  const paidCount = list.filter((r) => r.isPaid).length;
+  const pendingCount = list.length - paidCount;
+
+  const rowsHtml = list
+    .map((rec) => {
+      const hasAgreement =
+        rec.agreement_submit === true ||
+        rec.agreement_submit === 'Yes' ||
+        Boolean(rec.agreement_file_link);
+      const hasPolice =
+        rec.police_verification === true || rec.police_verification === 'Yes';
+      const statusText = rec.isCurrentlyActive ? 'Active' : rec.status || 'Inactive';
+      const nocText = rec.isPaid ? 'Paid' : 'Pending';
+
+      return `
+        <tr>
+          <td style="font-weight:700; white-space:nowrap;">${escapeHtml(rec.flat_no || '-')}</td>
+          <td style="white-space:nowrap;">${escapeHtml(rec.financial_year || '-')}</td>
+          <td>${escapeHtml(rec.owner_name || '-')}</td>
+          <td>
+            ${escapeHtml(rec.rent_person_name || '-')}
+            ${
+              rec.rent_person_mobile
+                ? `<br/><span style="color:#64748b;">${escapeHtml(rec.rent_person_mobile)}</span>`
+                : ''
+            }
+          </td>
+          <td style="font-family:monospace; font-size:9.5px;">${escapeHtml(
+            rec.ref_id || rec.record_code || '-'
+          )}</td>
+          <td style="white-space:nowrap;">${escapeHtml(formatDateShort(rec.start_date))} → ${escapeHtml(
+            formatDateShort(rec.end_date)
+          )}</td>
+          <td style="text-align:center;">${escapeHtml(statusText)}</td>
+          <td style="text-align:center;">Agr ${hasAgreement ? '✓' : '✕'} / Pol ${
+            hasPolice ? '✓' : '✕'
+          }</td>
+          <td style="text-align:right; font-weight:700;">${escapeHtml(
+            formatINRSimple(rec.noc_amount || 2000)
+          )}</td>
+          <td style="text-align:center; font-weight:700;">${escapeHtml(nocText)}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="mr">
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(title)}</title>
+        <style>
+          @page { size: A4 landscape; margin: 10mm; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
+          h2 { margin:0 0 2px; color:#1e3a8a; font-size:17px; }
+          .sub { font-size:10.5px; color:#475569; margin-bottom:10px; }
+          table { width:100%; border-collapse:collapse; font-size:9.5px; }
+          th, td { border:1px solid #cbd5e1; padding:5px 6px; vertical-align:top; }
+          th { background:#f1f5f9; text-align:left; font-weight:800; }
+          .footer { margin-top:12px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
+        </style>
+      </head>
+      <body>
+        <h2>${escapeHtml(
+          isMarathi ? 'कोकण वैभव सोसायटी — Rent & NOC अहवाल' : 'Kokan Vaibhav Society — Rent & NOC Report'
+        )}</h2>
+        <div class="sub">
+          Scope: <strong>${escapeHtml(scopeLabel)}</strong> •
+          Sort: <strong>${sortBy === 'flat' ? 'Flat-wise' : 'Year-wise'}</strong> •
+          Records: <strong>${list.length}</strong> •
+          Paid: <strong>${paidCount}</strong> •
+          Pending: <strong>${pendingCount}</strong> •
+          Total NOC: <strong>${escapeHtml(formatINRSimple(totalNoc))}</strong>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Flat</th>
+              <th>Year</th>
+              <th>Owner</th>
+              <th>Tenant</th>
+              <th>Ref / Code</th>
+              <th>Period</th>
+              <th style="text-align:center;">Lease</th>
+              <th style="text-align:center;">Docs</th>
+              <th style="text-align:right;">NOC</th>
+              <th style="text-align:center;">Payment</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="footer">
+          <span>Date &amp; Time: ${escapeHtml(timestamp)} • Printed by: ${escapeHtml(printedBy)}</span>
+          <span>Kokan Vaibhav Digital Society</span>
+        </div>
+      </body>
+    </html>
+  `);
+
+  win.document.close();
+  win.focus();
+  setTimeout(() => {
+    win.print();
+    win.close();
+  }, 350);
+  return true;
+}
+
+

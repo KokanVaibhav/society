@@ -30,6 +30,8 @@ import EmailTemplateEditor from './components/settings/EmailTemplateEditor';
 import PwaInstallBanner from './components/common/PwaInstallBanner';
 import DirectoryPage from './pages/public/DirectoryPage';
 import PollsPage from './pages/public/PollsPage';
+import DataImportHubPage from './pages/admin/DataImportHubPage';
+
 
 function ComingSoon({ titleKey }) {
   const { isMarathi, t } = useLanguage();
@@ -229,6 +231,16 @@ function AppRoutes() {
                     </ProtectedRoute>
                   }
                 />
+<Route
+  path="admin/import"
+  element={
+    <ProtectedRoute module="settings">
+      <DataImportHubPage />
+    </ProtectedRoute>
+  }
+/>
+
+
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
             </Routes>

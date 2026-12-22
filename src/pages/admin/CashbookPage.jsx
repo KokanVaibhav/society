@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
@@ -42,6 +43,12 @@ export default function CashbookPage() {
 
   const [entries, setEntries] = useState([]);
   const [lockRule, setLockRule] = useState(null);
+  const [openingConfig, setOpeningConfig] = useState({
+    openingBalance: 0,
+    openingCashBalance: null,
+    openingOnlineBalance: null,
+    cutoffYear: null,
+  });
   const [loading, setLoading] = useState(false);
 
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
@@ -54,22 +61,27 @@ export default function CashbookPage() {
 
   const loadCashbookData = useCallback(async () => {
     setLoading(true);
-    const [{ data: accRows, error: accErr }, { data: lockRow }] = await Promise.all([
-      supabase
-        .from('society_accounts')
-        .select('*')
-        .neq('status', 'Deleted')
-        .order('date', { ascending: false }),
-      supabase
-        .from('module_time_locks')
-        .select('*')
-        .eq('module_key', 'cashbook')
-        .maybeSingle(),
-    ]);
+    const [{ data: accRows, error: accErr }, { data: lockRow }, { data: settingsRows }] =
+      await Promise.all([
+        supabase
+          .from('society_accounts')
+          .select('*')
+          .neq('status', 'Deleted')
+          .order('date', { ascending: false }),
+        supabase
+          .from('module_time_locks')
+          .select('*')
+          .eq('module_key', 'cashbook')
+          .maybeSingle(),
+        supabase.from('society_settings').select('*').limit(1).maybeSingle(),
+      ]);
 
     setLoading(false);
     if (accErr) {
-      showError(isMarathi ? 'रोकड वही लोड झाली नाही' : 'Failed to load cashbook', accErr.message);
+      showError(
+        isMarathi ? 'रोकड वही लोड झाली नाही' : 'Failed to load cashbook',
+        accErr.message
+      );
       return;
     }
 
@@ -79,6 +91,23 @@ export default function CashbookPage() {
       if (!isSuperadmin && !hasCashbookEdit && lockRow.is_enabled && lockRow.allowed_year) {
         setSelectedYear(String(lockRow.allowed_year));
       }
+    }
+
+    if (settingsRows) {
+      setOpeningConfig({
+        openingBalance: Number(settingsRows.opening_balance ?? 0) || 0,
+        openingCashBalance:
+          settingsRows.opening_cash_balance !== null &&
+          settingsRows.opening_cash_balance !== undefined
+            ? Number(settingsRows.opening_cash_balance)
+            : null,
+        openingOnlineBalance:
+          settingsRows.opening_online_balance !== null &&
+          settingsRows.opening_online_balance !== undefined
+            ? Number(settingsRows.opening_online_balance)
+            : null,
+        cutoffYear: settingsRows.opening_balance_cutoff_year ?? null,
+      });
     }
   }, [isMarathi, isSuperadmin, hasCashbookEdit]);
 
@@ -110,9 +139,12 @@ export default function CashbookPage() {
       computeCashbookLedger(entries, {
         selectedYear,
         eventKey,
-        openingBalance: 0,
+        openingBalance: openingConfig.openingBalance,
+        openingCashBalance: openingConfig.openingCashBalance,
+        openingOnlineBalance: openingConfig.openingOnlineBalance,
+        openingBalanceCutoffYear: openingConfig.cutoffYear,
       }),
-    [entries, selectedYear, eventKey]
+    [entries, selectedYear, eventKey, openingConfig]
   );
 
   const activeEventObj =
@@ -128,6 +160,17 @@ export default function CashbookPage() {
 
   const openCategoryModal = (group, sideType) => {
     setActiveCategoryGroup({ ...group, sideType });
+    setDetailPage(1);
+  };
+
+  const openTransfersModal = () => {
+    const total = ledger.transfers.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    setActiveCategoryGroup({
+      category: isMarathi ? 'ट्रान्सफर / कॉन्ट्रा (Cash ↔ Bank)' : 'Transfers / Contra',
+      items: ledger.transfers,
+      total,
+      sideType: 'Transfer',
+    });
     setDetailPage(1);
   };
 
@@ -167,6 +210,8 @@ export default function CashbookPage() {
     );
   }
 
+  const transfersTotal = ledger.transfers.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
   return (
     <div className="space-y-2 sm:space-y-2.5">
       {/* Compact Header + Filters + PDF */}
@@ -183,6 +228,9 @@ export default function CashbookPage() {
               <p className="text-[10px] sm:text-[11px] text-slate-500 tabular-nums truncate">
                 {isMarathi ? 'आरंभ:' : 'Open:'} {fmtAmt(ledger.effectiveOpening)} •{' '}
                 {isMarathi ? 'अंतिम:' : 'Close:'} {fmtAmt(ledger.closingBalance)}
+                {openingConfig.cutoffYear
+                  ? ` • C/F ≤ ${fmtPlain(openingConfig.cutoffYear)}`
+                  : ''}
               </p>
             </div>
           </div>
@@ -193,7 +241,11 @@ export default function CashbookPage() {
               onClick={() => setShowReportPreview((v) => !v)}
               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] sm:text-xs font-bold whitespace-nowrap cursor-pointer"
             >
-              {showReportPreview ? <EyeOff className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
+              {showReportPreview ? (
+                <EyeOff className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              ) : (
+                <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              )}
               <span>{isMarathi ? 'प्रिव्ह्यू' : 'Preview'}</span>
             </button>
 
@@ -207,8 +259,12 @@ export default function CashbookPage() {
               }`}
             >
               {includeDetailsInPrint
-                ? isMarathi ? 'सविस्तर' : 'Detailed'
-                : isMarathi ? 'गोषवारा' : 'Summary'}
+                ? isMarathi
+                  ? 'सविस्तर'
+                  : 'Detailed'
+                : isMarathi
+                ? 'गोषवारा'
+                : 'Summary'}
             </button>
 
             <button
@@ -260,7 +316,7 @@ export default function CashbookPage() {
         </div>
       </div>
 
-      {/* 3 Compact Summary Cards: Horizontal scroll without scrollbar on Mobile, 3-col Grid on Desktop */}
+      {/* 3 Compact Summary Cards */}
       <div className="flex sm:grid sm:grid-cols-3 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
         <div className="snap-start shrink-0 sm:shrink min-w-[148px] sm:min-w-0 bg-white rounded-xl border border-emerald-200 px-2.5 py-1.5 sm:px-3">
           <div className="flex items-center justify-between gap-2">
@@ -300,10 +356,30 @@ export default function CashbookPage() {
             </span>
           </div>
           <div className="text-[9px] sm:text-[10px] font-semibold text-slate-500 tabular-nums mt-0.5 truncate">
-            {isMarathi ? 'फरक:' : 'Net:'} {fmtAmt(ledger.netDiff)}
+            {isMarathi ? 'रोख:' : 'Cash:'} {fmtAmt(ledger.cashClosingBalance)} |{' '}
+            {isMarathi ? 'बँक:' : 'Bank:'} {fmtAmt(ledger.onlineClosingBalance)}
           </div>
         </div>
       </div>
+
+      {/* Transfers / Contra Strip (excluded from Income/Expense totals) */}
+      {ledger.transfers.length > 0 && (
+        <button
+          type="button"
+          onClick={openTransfersModal}
+          className="w-full bg-sky-50/80 hover:bg-sky-50 border border-sky-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-900">
+            <ArrowLeftRight className="w-3.5 h-3.5 text-sky-700" />
+            <span>
+              {isMarathi
+                ? `ट्रान्सफर / कॉन्ट्रा (${fmtPlain(ledger.transfers.length)} नोंदी • Income/Expense मध्ये मोजलेले नाही)`
+                : `Transfers / Contra (${ledger.transfers.length} • Excluded from Income/Expense)`}
+            </span>
+          </span>
+          <span className="font-black text-sky-800 tabular-nums">{fmtAmt(transfersTotal)}</span>
+        </button>
+      )}
 
       {/* Report Sheet Preview */}
       {showReportPreview && (
@@ -409,13 +485,17 @@ export default function CashbookPage() {
         </div>
       )}
 
-      {/* Category Detail Modal with Pagination */}
+      {/* Category / Transfer Detail Modal with Pagination */}
       {activeCategoryGroup && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3">
           <div className="w-full max-w-2xl rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs max-h-[88vh] flex flex-col">
             <div
               className={`px-4 py-3 text-white flex items-center justify-between ${
-                activeCategoryGroup.sideType === 'Income' ? 'bg-emerald-700' : 'bg-rose-700'
+                activeCategoryGroup.sideType === 'Income'
+                  ? 'bg-emerald-700'
+                  : activeCategoryGroup.sideType === 'Transfer'
+                  ? 'bg-sky-700'
+                  : 'bg-rose-700'
               }`}
             >
               <div>
@@ -442,7 +522,7 @@ export default function CashbookPage() {
                   <div className="min-w-0 space-y-0.5">
                     <div className="font-bold text-slate-900">
                       {row.flat_no
-                        ? `${isMarathi ? 'खोली क्र.' : 'Room'} ${fmtPlain(row.flat_no)} - `
+                        ? `${isMarathi ? 'फ्लॅट' : 'Flat'} ${fmtPlain(row.flat_no)} - `
                         : ''}
                       {catLabel(row.category)}
                     </div>
@@ -460,6 +540,8 @@ export default function CashbookPage() {
                         marathiDigits: isMarathi,
                       })}
                       {row.mode ? ` • ${row.mode}` : ''}
+                      {row.invoice_no ? ` • ${row.invoice_no}` : ''}
+                      {row.transaction_ref ? ` • Ref: ${row.transaction_ref}` : ''}
                     </div>
                   </div>
 
@@ -467,6 +549,8 @@ export default function CashbookPage() {
                     className={`font-black tabular-nums text-sm shrink-0 ${
                       activeCategoryGroup.sideType === 'Income'
                         ? 'text-emerald-700'
+                        : activeCategoryGroup.sideType === 'Transfer'
+                        ? 'text-sky-700'
                         : 'text-rose-700'
                     }`}
                   >

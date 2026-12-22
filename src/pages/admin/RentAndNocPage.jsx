@@ -1,75 +1,46 @@
 // src/pages/admin/RentAndNocPage.jsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
   KeyRound,
   Plus,
+  Printer,
   Search,
-  CalendarClock,
-  AlertCircle,
-  CheckCircle2,
-  Clock,
-  FileText,
-  ShieldCheck,
-  MessageCircle,
-  Pencil,
-  UserCheck,
-  ExternalLink,
-  Eye,
-  X,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { analyzeRentRecord } from '../../utils/rentHelpers';
+import { exportRowsToExcelCsv } from '../../utils/reportExportUtils';
+import { printRentNocReport } from '../../utils/pdfPrintUtils';
 import RentEntryModal from '../../components/rent/RentEntryModal';
+import RentSummaryCards from '../../components/rent/RentSummaryCards';
+import RentRecordCard from '../../components/rent/RentRecordCard';
+import AgreementPreviewModal from '../../components/rent/AgreementPreviewModal';
 import {
   buildWhatsAppUrl,
   formatINR,
   formatShortDate,
   toMarathiDigits,
 } from '../../utils/formatters';
-import { showError, showSuccess } from '../../utils/alert';
+import { showError, showSuccess, showWarning } from '../../utils/alert';
 
 const CHIP_FILTERS = [
   { key: 'ALL', mr: 'सर्व', en: 'All' },
-  { key: 'ACTIVE', mr: 'Active', en: 'Active' },
+  { key: 'ACTIVE', mr: 'Active (चालू)', en: 'Active' },
   { key: 'PAID', mr: 'Paid', en: 'Paid' },
   { key: 'UNPAID', mr: 'Pending / Unpaid', en: 'Pending / Unpaid' },
   { key: 'EXPIRING', mr: '⏳ संपणारे', en: '⏳ Expiring' },
+  { key: 'EXPIRED', mr: 'मुदत संपलेले', en: 'Expired' },
   { key: 'MISSING', mr: 'माहिती अपूर्ण', en: 'Missing Info' },
 ];
 
-function getDriveFileId(url = '') {
-  const str = String(url || '').trim();
-  if (!str) return '';
-  const dMatch = str.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
-  if (dMatch) return dMatch[1];
-  const idMatch = str.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
-  if (idMatch) return idMatch[1];
-  return '';
-}
+const PAGE_SIZE_OPTIONS = [10, 15, 20, 25];
 
-function getEmbedUrl(rawUrl = '') {
-  const str = String(rawUrl || '').trim();
-  if (!str) return { url: '', type: 'none' };
-
-  const driveId = getDriveFileId(str);
-  if (driveId) {
-    return {
-      url: `https://drive.google.com/file/d/${driveId}/preview`,
-      type: 'drive',
-    };
-  }
-
-  const lower = str.toLowerCase();
-  if (/\.(png|jpe?g|webp|gif)(\?.*)?$/.test(lower)) {
-    return { url: str, type: 'image' };
-  }
-
-  return { url: str, type: 'iframe' };
+function normalizeToken(v = '') {
+  return String(v || '').trim().toLowerCase();
 }
 
 export default function RentAndNocPage() {
@@ -88,12 +59,13 @@ export default function RentAndNocPage() {
   const [yearFilter, setYearFilter] = useState('ALL');
   const [chipFilter, setChipFilter] = useState('ALL');
 
+  const [pageSize, setPageSize] = useState(15);
+  const [page, setPage] = useState(1);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
   const [markingPaidId, setMarkingPaidId] = useState(null);
-
-  const [previewDoc, setPreviewDoc] = useState(null); // { url, title }
-  const [zoom, setZoom] = useState(1);
+  const [previewDoc, setPreviewDoc] = useState(null);
 
   const loadRentData = useCallback(async () => {
     setLoading(true);
@@ -149,7 +121,8 @@ export default function RentAndNocPage() {
       if (!seen.has(fNo)) {
         seen.set(fNo, {
           flatNo: fNo,
-          ownerName: profileMap[f.user_id] || '',
+          // आधी user_flats.owner_name घे, नसेल तरच user_profiles.full_name
+          ownerName: f.owner_name || profileMap[f.user_id] || '',
         });
       }
     });
@@ -159,29 +132,41 @@ export default function RentAndNocPage() {
     );
   }, [flats, profiles]);
 
+
   const nocAccountByLease = useMemo(() => {
+    const byRefOrInv = new Map();
+    accounts.forEach((a) => {
+      const ref = normalizeToken(a.ref_id);
+      const inv = normalizeToken(a.invoice_no);
+      if (ref && !byRefOrInv.has(ref)) byRefOrInv.set(ref, a);
+      if (inv && !byRefOrInv.has(inv)) byRefOrInv.set(inv, a);
+    });
+
     const map = {};
     leases.forEach((lease) => {
+      const ref = normalizeToken(lease.ref_id);
       const code = String(lease.record_code || '').trim();
       const flatNo = String(lease.flat_no || '').trim();
 
-      const exactMatch =
+      const refMatch = ref ? byRefOrInv.get(ref) : null;
+      const codeMatch =
+        !refMatch &&
         code &&
         accounts.find(
           (a) =>
             String(a.note || '').includes(code) ||
             String(a.description || '').includes(code)
         );
-
       const fallbackMatch =
-        !exactMatch &&
+        !refMatch &&
+        !codeMatch &&
         accounts.find(
           (a) =>
             String(a.flat_no || '').trim() === flatNo &&
             a.status === 'Pending'
         );
 
-      map[lease.id] = exactMatch || fallbackMatch || null;
+      map[lease.id] = refMatch || codeMatch || fallbackMatch || null;
     });
     return map;
   }, [leases, accounts]);
@@ -193,12 +178,15 @@ export default function RentAndNocPage() {
       const isPaid =
         linkedAcc?.status === 'Paid' ||
         String(rec.payment_status || '').toLowerCase() === 'paid';
+      const isCurrentlyActive =
+        String(rec.status || '').toLowerCase() === 'active' && !analysis.isExpired;
 
       return {
         ...rec,
         ...analysis,
         linkedAcc,
         isPaid,
+        isCurrentlyActive,
       };
     });
   }, [leases, nocAccountByLease]);
@@ -218,11 +206,18 @@ export default function RentAndNocPage() {
   }, [enrichedLeases]);
 
   const metrics = useMemo(() => {
-    const activeFlats = enrichedLeases.filter((r) => r.isLeaseActive);
-    const expiringSoon = enrichedLeases.filter((r) => r.isExpiringSoon);
-    const missingInfo = enrichedLeases.filter((r) => r.isMissingInfo);
+    const activeRows = enrichedLeases.filter((r) => r.isCurrentlyActive);
+    const uniqueActiveFlats = new Set(
+      activeRows.map((r) => String(r.flat_no || '').trim()).filter(Boolean)
+    ).size;
+
+    const expiringRows = enrichedLeases.filter(
+      (r) => r.isExpiringSoon && !r.isExpired
+    );
+    const expiredRows = enrichedLeases.filter((r) => r.isExpired);
+    const missingRows = enrichedLeases.filter((r) => r.isMissingInfo);
     const paidRows = enrichedLeases.filter((r) => r.isPaid);
-    const unpaidRows = enrichedLeases.filter((r) => !r.isPaid && r.isLeaseActive);
+    const unpaidRows = enrichedLeases.filter((r) => !r.isPaid);
 
     const collectedAmt = paidRows.reduce(
       (sum, r) => sum + (Number(r.linkedAcc?.amount || r.noc_amount) || 0),
@@ -234,9 +229,11 @@ export default function RentAndNocPage() {
     );
 
     return {
-      activeCount: activeFlats.length,
-      expiringCount: expiringSoon.length,
-      missingCount: missingInfo.length,
+      activeCount: activeRows.length,
+      uniqueActiveFlats,
+      expiringCount: expiringRows.length,
+      expiredCount: expiredRows.length,
+      missingCount: missingRows.length,
       paidCount: paidRows.length,
       unpaidCount: unpaidRows.length,
       collectedAmt,
@@ -244,30 +241,118 @@ export default function RentAndNocPage() {
     };
   }, [enrichedLeases]);
 
+  // Smart Search: Exact flat_no match is prioritized at the top
   const filteredLeases = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return enrichedLeases.filter((r) => {
+    const rawQ = search.trim().toLowerCase();
+    const flatQ = rawQ.replace(/^(flat|rm|room|खोली)\s*/i, '').trim();
+    const isNumericFlatSearch = /^\d+[a-z]?$/i.test(flatQ);
+
+    const matched = enrichedLeases.filter((r) => {
       const matchesYear =
         yearFilter === 'ALL' ||
         String(r.financial_year || '').includes(String(yearFilter));
 
       let matchesChip = true;
-      if (chipFilter === 'ACTIVE') matchesChip = r.isLeaseActive;
+      if (chipFilter === 'ACTIVE') matchesChip = r.isCurrentlyActive;
       else if (chipFilter === 'PAID') matchesChip = r.isPaid;
       else if (chipFilter === 'UNPAID') matchesChip = !r.isPaid;
-      else if (chipFilter === 'EXPIRING') matchesChip = r.isExpiringSoon;
+      else if (chipFilter === 'EXPIRING') matchesChip = r.isExpiringSoon && !r.isExpired;
+      else if (chipFilter === 'EXPIRED') matchesChip = r.isExpired;
       else if (chipFilter === 'MISSING') matchesChip = r.isMissingInfo;
 
-      const matchesQuery =
-        !q ||
-        String(r.flat_no || '').toLowerCase().includes(q) ||
-        String(r.owner_name || '').toLowerCase().includes(q) ||
-        String(r.rent_person_name || '').toLowerCase().includes(q) ||
-        String(r.record_code || '').toLowerCase().includes(q);
+      if (!matchesYear || !matchesChip) return false;
+      if (!rawQ) return true;
 
-      return matchesYear && matchesChip && matchesQuery;
+      const flatNo = String(r.flat_no || '').trim().toLowerCase();
+      if (isNumericFlatSearch && flatNo === flatQ) return true;
+
+      return (
+        flatNo.includes(flatQ) ||
+        String(r.owner_name || '').toLowerCase().includes(rawQ) ||
+        String(r.rent_person_name || '').toLowerCase().includes(rawQ) ||
+        String(r.record_code || '').toLowerCase().includes(rawQ) ||
+        (!isNumericFlatSearch && String(r.ref_id || '').toLowerCase().includes(rawQ))
+      );
+    });
+
+    if (!flatQ) return matched;
+
+    return matched.sort((a, b) => {
+      const aExact = String(a.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
+      const bExact = String(b.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
+      return aExact - bExact;
     });
   }, [enrichedLeases, yearFilter, chipFilter, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, yearFilter, chipFilter, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLeases.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+
+  const paginatedLeases = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredLeases.slice(start, start + pageSize);
+  }, [filteredLeases, safePage, pageSize]);
+
+  const toggleSummaryChip = (key) => {
+    setChipFilter((prev) => (prev === key ? 'ALL' : key));
+  };
+
+  const handleExportExcel = () => {
+    if (filteredLeases.length === 0) {
+      showWarning(isMarathi ? 'एक्सपोर्टसाठी डेटा नाही' : 'No records to export');
+      return;
+    }
+
+    const exportRows = filteredLeases.map((rec) => ({
+      Flat_No: rec.flat_no || '',
+      Financial_Year: rec.financial_year || '',
+      Record_Code: rec.record_code || '',
+      Ref_ID: rec.ref_id || '',
+      Owner_Name: rec.owner_name || '',
+      Tenant_Name: rec.rent_person_name || '',
+      Tenant_Mobile: rec.rent_person_mobile || '',
+      Start_Date: rec.start_date || '',
+      End_Date: rec.end_date || '',
+      Lease_Status: rec.isCurrentlyActive ? 'Active' : rec.status || 'Inactive',
+      NOC_Amount: Number(rec.noc_amount) || 2000,
+      NOC_Status: rec.isPaid ? 'Paid' : 'Pending',
+      Agreement:
+        rec.agreement_submit === true ||
+        rec.agreement_submit === 'Yes' ||
+        Boolean(rec.agreement_file_link)
+          ? 'Yes'
+          : 'No',
+      Police_Verification:
+        rec.police_verification === true || rec.police_verification === 'Yes' ? 'Yes' : 'No',
+      Agent_Name: rec.agent_name || '',
+      Admin_Remarks: rec.admin_remarks || '',
+      Owner_Remarks: rec.owner_remarks || '',
+    }));
+
+    const ok = exportRowsToExcelCsv(
+      exportRows,
+      isMarathi ? 'rent-noc-report-mr' : 'rent-noc-report'
+    );
+    if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
+  };
+const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
+  const handlePrintPdf = () => {
+    if (filteredLeases.length === 0) {
+      showWarning(isMarathi ? 'प्रिंटसाठी डेटा नाही' : 'No records to print');
+      return;
+    }
+
+    printRentNocReport({
+      records: filteredLeases,
+      printedBy: actorName,
+      scopeLabel: `${chipFilter} • ${yearFilter}`,
+      isMarathi,
+      sortBy: pdfSortBy,
+    });
+  };
 
   const handleMarkNocPaid = async (rec) => {
     if (rec.isPaid || markingPaidId === rec.id) return;
@@ -303,6 +388,7 @@ export default function RentAndNocPage() {
         amount: Number(rec.noc_amount) || 2000,
         mode: 'Cash',
         status: 'Paid',
+        ref_id: rec.ref_id || null,
         description: `Rent NOC Paid - ${rec.rent_person_name || rec.owner_name || ''}`.trim(),
         note: `Rent Record ${rec.record_code || ''}`.trim(),
         created_by: actorName,
@@ -362,18 +448,15 @@ export default function RentAndNocPage() {
 
   const openAgreementPreview = (rec) => {
     if (!rec?.agreement_file_link) return;
-    setZoom(1);
     setPreviewDoc({
       url: rec.agreement_file_link,
       title: `${isMarathi ? 'करार प्रत' : 'Agreement'} • ${isMarathi ? 'खोली' : 'Flat'} ${fmtNum(rec.flat_no)}${rec.rent_person_name ? ` • ${rec.rent_person_name}` : ''}`,
     });
   };
 
-  const embedInfo = previewDoc ? getEmbedUrl(previewDoc.url) : null;
-
   return (
     <div className="space-y-2 sm:space-y-2.5 text-xs">
-      {/* Compact Top Bar: Single row on Mobile & Desktop */}
+      {/* Compact Top Bar */}
       <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
@@ -385,27 +468,58 @@ export default function RentAndNocPage() {
             </h1>
             <p className="hidden sm:block text-[10px] text-slate-500 leading-tight truncate">
               {isMarathi
-                ? '११-महिन्यांचे करार, NOC थकबाकी व घरमालक भाडेकरू माहिती ट्रॅकिंग'
-                : '11-month leases, NOC dues & owner-submitted tenant records'}
+                ? `एकूण नोंदी: ${fmtNum(enrichedLeases.length)} • Unique Active Flats: ${fmtNum(metrics.uniqueActiveFlats)} (Society: ८८)`
+                : `Total Leases: ${enrichedLeases.length} • Unique Active Flats: ${metrics.uniqueActiveFlats} (Society: 88)`}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingRecord(null);
-            setModalOpen(true);
-          }}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold shadow-2xs cursor-pointer shrink-0 whitespace-nowrap"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{isMarathi ? 'नवीन नोंद' : 'New Entry'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg sm:rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrintPdf}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg sm:rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>PDF</span>
+          </button>
+
+                <select
+  value={pdfSortBy}
+  onChange={(e) => setPdfSortBy(e.target.value)}
+  className="px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+  title={isMarathi ? 'PDF सॉर्टिंग' : 'PDF Sort Order'}
+>
+  <option value="year">{isMarathi ? 'PDF: Year' : 'PDF: Year'}</option>
+  <option value="flat">{isMarathi ? 'PDF: Flat' : 'PDF: Flat'}</option>
+</select>
+
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingRecord(null);
+              setModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-lg sm:rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] sm:text-xs font-extrabold shadow-2xs cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{isMarathi ? 'नवीन नोंद' : 'New Entry'}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Search + Year Filter */}
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 sm:gap-2">
+      {/* Search + Year Filter + Page Size */}
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 sm:gap-2">
         <div className="col-span-2 sm:col-span-3 relative">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
@@ -414,104 +528,48 @@ export default function RentAndNocPage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               isMarathi
-                ? 'फ्लॅट नं., घरमालक किंवा भाडेकरू शोधा...'
-                : 'Search flat no., owner or tenant...'
+                ? 'फ्लॅट नं. (उदा. 104), मालक, भाडेकरू किंवा Ref ID शोधा...'
+                : 'Search flat no. (e.g. 104), owner, tenant or Ref ID...'
             }
             className="w-full pl-8 pr-2.5 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
-        <div>
-          <select
-            value={yearFilter}
-            onChange={(e) => setYearFilter(e.target.value)}
-            className="w-full px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white font-bold text-slate-800 cursor-pointer"
-          >
-            <option value="ALL">{isMarathi ? 'सर्व वर्षे' : 'All Years'}</option>
-            {availableYears.map((yr) => (
-              <option key={yr} value={yr}>
-                {fmtNum(yr)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <select
+          value={yearFilter}
+          onChange={(e) => setYearFilter(e.target.value)}
+          className="px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white font-bold text-slate-800 cursor-pointer"
+        >
+          <option value="ALL">{isMarathi ? 'सर्व वर्षे' : 'All Years'}</option>
+          {availableYears.map((yr) => (
+            <option key={yr} value={yr}>
+              {fmtNum(yr)}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={pageSize}
+          onChange={(e) => setPageSize(Number(e.target.value))}
+          className="col-span-2 sm:col-span-2 px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-white font-bold text-slate-800 cursor-pointer"
+        >
+          {PAGE_SIZE_OPTIONS.map((sz) => (
+            <option key={sz} value={sz}>
+              {isMarathi ? `${fmtNum(sz)} / पान` : `${sz} / page`}
+            </option>
+          ))}
+        </select>
       </div>
 
-      {/* Compact Summary Cards */}
-      <div className="flex sm:grid sm:grid-cols-5 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
-        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-indigo-50/80 border-t-4 border-indigo-600 px-2.5 py-1.5">
-          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
-            {isMarathi ? 'भाडेकरू खोल्या' : 'Active Flats'}
-          </div>
-          <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-base sm:text-lg font-black text-slate-900 tabular-nums leading-none">
-              {fmtNum(metrics.activeCount)}
-            </span>
-            <span className="text-[9px] text-slate-500">Flats</span>
-          </div>
-          <div className="text-[9px] font-bold text-indigo-700 mt-0.5 truncate">● Active</div>
-        </div>
-
-        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-orange-50/80 border-t-4 border-orange-500 px-2.5 py-1.5">
-          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
-            {isMarathi ? 'लवकरच संपणारे' : 'Expiring Soon'}
-          </div>
-          <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-base sm:text-lg font-black text-rose-600 tabular-nums leading-none">
-              {fmtNum(metrics.expiringCount)}
-            </span>
-            <span className="text-[9px] text-slate-500">Flats</span>
-          </div>
-          <div className="text-[9px] font-bold text-orange-700 mt-0.5 truncate">
-            {isMarathi ? 'नूतनीकरण' : 'Renewal'}
-          </div>
-        </div>
-
-        <div className="min-w-[126px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-purple-50/80 border-t-4 border-purple-600 px-2.5 py-1.5">
-          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
-            {isMarathi ? 'माहिती अपूर्ण' : 'Missing Info'}
-          </div>
-          <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-base sm:text-lg font-black text-purple-700 tabular-nums leading-none">
-              {fmtNum(metrics.missingCount)}
-            </span>
-            <span className="text-[9px] text-slate-500">Flats</span>
-          </div>
-          <div className="text-[9px] font-bold text-purple-700 mt-0.5 truncate">
-            {isMarathi ? 'अपूर्ण प्रोफाइल' : 'Incomplete'}
-          </div>
-        </div>
-
-        <div className="min-w-[136px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-emerald-50/80 border-t-4 border-emerald-600 px-2.5 py-1.5">
-          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
-            {isMarathi ? 'NOC जमा खोल्या' : 'NOC Paid'}
-          </div>
-          <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-base sm:text-lg font-black text-emerald-700 tabular-nums leading-none">
-              {fmtNum(metrics.paidCount)}
-            </span>
-            <span className="text-[9px] text-slate-500">Flats</span>
-          </div>
-          <div className="text-[9px] font-extrabold text-emerald-800 mt-0.5 tabular-nums truncate">
-            {fmtAmt(metrics.collectedAmt)} {isMarathi ? 'जमा' : 'Collected'}
-          </div>
-        </div>
-
-        <div className="min-w-[136px] sm:min-w-0 snap-start shrink-0 sm:shrink rounded-xl bg-rose-50/80 border-t-4 border-rose-600 px-2.5 py-1.5">
-          <div className="text-[9px] font-extrabold text-slate-500 uppercase truncate">
-            {isMarathi ? 'NOC थकीत खोल्या' : 'NOC Pending'}
-          </div>
-          <div className="flex items-baseline gap-1 mt-0.5">
-            <span className="text-base sm:text-lg font-black text-rose-600 tabular-nums leading-none">
-              {fmtNum(metrics.unpaidCount)}
-            </span>
-            <span className="text-[9px] text-slate-500">Flats</span>
-          </div>
-          <div className="text-[9px] font-extrabold text-rose-700 mt-0.5 tabular-nums truncate">
-            {fmtAmt(metrics.pendingAmt)} {isMarathi ? 'बाकी' : 'Pending'}
-          </div>
-        </div>
-      </div>
+      {/* Clickable Summary Cards */}
+      <RentSummaryCards
+        metrics={metrics}
+        chipFilter={chipFilter}
+        onToggleChip={toggleSummaryChip}
+        isMarathi={isMarathi}
+        fmtAmt={fmtAmt}
+        fmtNum={fmtNum}
+      />
 
       {/* Filter Chips */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -535,205 +593,61 @@ export default function RentAndNocPage() {
       <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 divide-y divide-slate-100">
         {loading ? (
           <div className="p-6 text-center text-slate-500">{t('loading')}</div>
-        ) : filteredLeases.length === 0 ? (
+        ) : paginatedLeases.length === 0 ? (
           <div className="p-6 text-center text-slate-400">{t('noData')}</div>
         ) : (
-          filteredLeases.map((rec) => {
-            const hasAgreement =
-              rec.agreement_submit === true ||
-              rec.agreement_submit === 'Yes' ||
-              Boolean(rec.agreement_file_link);
-            const hasPolice =
-              rec.police_verification === true || rec.police_verification === 'Yes';
-
-            return (
-              <div
-                key={rec.id}
-                className="p-3 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
-              >
-                {/* Left: Flat, Owner, Tenant, Period & Docs */}
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                    <span className="text-sm font-black text-slate-900">
-                      {isMarathi ? 'खोली' : 'Flat'} {fmtNum(rec.flat_no)}
-                    </span>
-
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">
-                      {fmtNum(rec.financial_year)}
-                    </span>
-
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${
-                        rec.status === 'Active'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {rec.status || 'Active'}
-                    </span>
-
-                    {rec.isExpiringSoon && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 font-extrabold text-[10px]">
-                        <Clock className="w-3 h-3" />
-                        {rec.daysLeft === 0
-                          ? isMarathi
-                            ? 'आज संपत आहे'
-                            : 'Expires today'
-                          : isMarathi
-                          ? `${fmtNum(rec.daysLeft)} दिवस बाकी`
-                          : `${rec.daysLeft}d left`}
-                      </span>
-                    )}
-
-                    {rec.isExpired && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-extrabold text-[10px]">
-                        <AlertCircle className="w-3 h-3" />
-                        {isMarathi ? 'मुदत संपली' : 'Expired'}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="text-slate-700 font-semibold flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                    <span>
-                      {isMarathi ? 'मालक:' : 'Owner:'}{' '}
-                      <strong className="text-slate-900">{rec.owner_name || '-'}</strong>
-                    </span>
-                    <span>
-                      {isMarathi ? 'भाडेकरू:' : 'Tenant:'}{' '}
-                      <strong className="text-indigo-900">
-                        {rec.rent_person_name || (isMarathi ? 'अपूर्ण' : 'Pending')}
-                      </strong>
-                      {rec.rent_person_mobile ? ` (${rec.rent_person_mobile})` : ''}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
-                      <CalendarClock className="w-3.5 h-3.5 text-indigo-600" />
-                      {formatShortDate(rec.start_date, {
-                        marathi: isMarathi,
-                        marathiDigits: isMarathi,
-                      })}{' '}
-                      →{' '}
-                      {formatShortDate(rec.end_date, {
-                        marathi: isMarathi,
-                        marathiDigits: isMarathi,
-                      })}
-                    </span>
-
-                    <span
-                      className={`inline-flex items-center gap-1 font-bold ${
-                        hasAgreement ? 'text-emerald-700' : 'text-rose-600'
-                      }`}
-                    >
-                      <FileText className="w-3 h-3" />
-                      Agreement {hasAgreement ? '✓' : '✕'}
-                    </span>
-
-                    <span
-                      className={`inline-flex items-center gap-1 font-bold ${
-                        hasPolice ? 'text-emerald-700' : 'text-rose-600'
-                      }`}
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      Police {hasPolice ? '✓' : '✕'}
-                    </span>
-
-                    {rec.owner_confirmation === 'Submitted' && (
-                      <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
-                        <UserCheck className="w-3 h-3" />
-                        {isMarathi ? 'मालकाने भरले' : 'Owner Submitted'}
-                      </span>
-                    )}
-
-                    {rec.agreement_file_link && rec.agreement_file_link.startsWith('http') && (
-                      <button
-                        type="button"
-                        onClick={() => openAgreementPreview(rec)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-extrabold cursor-pointer transition"
-                      >
-                        <Eye className="w-3 h-3" />
-                        <span>{isMarathi ? 'करार प्रत' : 'Doc'}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {(rec.admin_remarks || rec.owner_remarks) && (
-                    <div className="text-[11px] text-slate-500">
-                      {rec.admin_remarks && <span>• {rec.admin_remarks} </span>}
-                      {rec.owner_remarks && (
-                        <span className="text-amber-800">• {rec.owner_remarks}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Right: NOC Status, Pay Action, Reminder & Edit */}
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-                  <div className="text-right mr-1">
-                    <div className="text-xs font-black text-slate-900 tabular-nums">
-                      NOC: {fmtAmt(rec.noc_amount || 2000)}
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        rec.isPaid
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-800'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3 h-3" />
-                      {rec.isPaid
-                        ? isMarathi
-                          ? 'जमा (Paid)'
-                          : 'Paid'
-                        : isMarathi
-                        ? 'थकीत (Pending)'
-                        : 'Pending'}
-                    </span>
-                  </div>
-
-                  {!rec.isPaid && (
-                    <button
-                      type="button"
-                      disabled={markingPaidId === rec.id}
-                      onClick={() => handleMarkNocPaid(rec)}
-                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold cursor-pointer"
-                    >
-                      {markingPaidId === rec.id
-                        ? '...'
-                        : isMarathi
-                        ? 'NOC जमा करा'
-                        : 'Mark Paid'}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleReminderWhatsApp(rec)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold cursor-pointer"
-                    title={isMarathi ? 'WhatsApp रिमाइंडर' : 'Send WhatsApp Reminder'}
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>{isMarathi ? 'रिमाइंडर' : 'Remind'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingRecord(rec);
-                      setModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-bold cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>{isMarathi ? 'एडिट' : 'Edit'}</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })
+          paginatedLeases.map((rec) => (
+            <RentRecordCard
+              key={rec.id}
+              rec={rec}
+              isMarathi={isMarathi}
+              fmtAmt={fmtAmt}
+              fmtNum={fmtNum}
+              markingPaidId={markingPaidId}
+              onMarkPaid={handleMarkNocPaid}
+              onRemind={handleReminderWhatsApp}
+              onEdit={(item) => {
+                setEditingRecord(item);
+                setModalOpen(true);
+              }}
+              onPreviewDoc={openAgreementPreview}
+            />
+          ))
         )}
       </div>
+
+      {/* Pagination Bar */}
+      {filteredLeases.length > 0 && (
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-600 font-semibold tabular-nums">
+            {isMarathi
+              ? `एकूण ${fmtNum(filteredLeases.length)} नोंदी • पान ${fmtNum(safePage)} / ${fmtNum(totalPages)}`
+              : `Showing ${filteredLeases.length} records • Page ${safePage} of ${totalPages}`}
+          </span>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Add / Edit Rent Modal */}
       <RentEntryModal
@@ -749,95 +663,12 @@ export default function RentAndNocPage() {
       />
 
       {/* In-App Agreement Preview Modal */}
-      {previewDoc && embedInfo && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-2xs flex items-center justify-center p-2.5 sm:p-4">
-          <div className="w-full max-w-4xl h-[88vh] rounded-2xl bg-white shadow-2xl border border-slate-300 flex flex-col overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="font-extrabold truncate flex-1 min-w-0">
-                {previewDoc.title}
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {embedInfo.type === 'image' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                      className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
-                      title="Zoom Out"
-                    >
-                      <ZoomOut className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="px-1.5 text-[11px] font-bold tabular-nums">
-                      {Math.round(zoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                      className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
-                      title="Zoom In"
-                    >
-                      <ZoomIn className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoom(1)}
-                      className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
-                      title="Reset Zoom"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-
-                <a
-                  href={previewDoc.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">
-                    {isMarathi ? 'नवीन टॅब' : 'Open'}
-                  </span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-600 cursor-pointer"
-                  title={isMarathi ? 'बंद करा' : 'Close'}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 bg-slate-100 overflow-auto flex items-center justify-center">
-              {embedInfo.type === 'image' ? (
-                <div className="p-4 overflow-auto w-full h-full flex items-start justify-center">
-                  <img
-                    src={embedInfo.url}
-                    alt={previewDoc.title}
-                    style={{
-                      transform: `scale(${zoom})`,
-                      transformOrigin: 'top center',
-                    }}
-                    className="max-w-full rounded-lg shadow transition-transform duration-150"
-                  />
-                </div>
-              ) : (
-                <iframe
-                  src={embedInfo.url}
-                  title={previewDoc.title}
-                  className="w-full h-full border-0 bg-white"
-                  allow="autoplay"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <AgreementPreviewModal
+        previewDoc={previewDoc}
+        onClose={() => setPreviewDoc(null)}
+        isMarathi={isMarathi}
+      />
     </div>
   );
 }
+
