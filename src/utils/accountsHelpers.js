@@ -1,5 +1,6 @@
 // src/utils/accountsHelpers.js
 export const PAGE_SIZE = 20;
+export const DATA_MIN_YEAR = 2012;
 
 export const DEFAULT_INCOME_CATEGORIES = [
   'Annual Fee',
@@ -33,6 +34,77 @@ export const SOCIETY_ROOMS_88 = [
   ...Array.from({ length: 22 }, (_, i) => String(201 + i)),
   ...Array.from({ length: 22 }, (_, i) => String(301 + i)),
 ];
+
+const UPPER_ACRONYMS = new Set([
+  'NOC',
+  'FD',
+  'UPI',
+  'NEFT',
+  'RTGS',
+  'IMPS',
+  'BMC',
+  'BEST',
+  'MHADA',
+  'AGM',
+  'SGM',
+  'GST',
+  'PAN',
+  'AMC',
+]);
+
+export function toProperCase(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return clean
+    .split(/(\s+)/)
+    .map((part) => {
+      if (/^\s+$/.test(part)) return part;
+      const upper = part.toUpperCase();
+      if (UPPER_ACRONYMS.has(upper)) return upper;
+      if (/\d/.test(part) && part.includes('-')) return upper;
+      if (/^[a-zA-Z]/.test(part)) {
+        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      }
+      return part;
+    })
+    .join('');
+}
+
+export function normalizeInvoiceNo(inv = '') {
+  return String(inv || '').trim().toUpperCase();
+}
+
+export function normalizeKey(val = '') {
+  return String(val || '').trim().toLowerCase();
+}
+
+export function normalizeFlatToken(val = '') {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(flat|rm|room|unit|खोली|फ्लॅट)\s*#?\s*/i, '')
+    .trim();
+}
+
+// Strict column-based year (only `year` column, never `date`)
+export function getRowYear(row) {
+  if (row?.year !== null && row?.year !== undefined && String(row.year).trim() !== '') {
+    return String(row.year).trim();
+  }
+  return '';
+}
+
+// Strict column-based payment year (only `payment_year` column)
+export function getRowPaymentYear(row) {
+  if (
+    row?.payment_year !== null &&
+    row?.payment_year !== undefined &&
+    String(row.payment_year).trim() !== ''
+  ) {
+    return String(row.payment_year).trim();
+  }
+  return '';
+}
 
 export function getTodayIso() {
   return new Date().toISOString().slice(0, 10);

@@ -76,7 +76,9 @@ const REPORT_TABS = [
 
 const REPORT_TAB_STORAGE_KEY = 'reports_active_tab_v1';
 const VALID_TAB_KEYS = new Set(REPORT_TABS.map((t) => t.key));
-const DATA_START_YEAR = 2013;
+const DATA_START_YEAR = 2012;
+const FETCH_BATCH_SIZE = 1000;
+const MAX_FETCH_ROWS = 50000;
 
 function getCurrentYearStr() {
   return String(new Date().getFullYear());
@@ -95,6 +97,32 @@ function normalizeKey(val = '') {
   return String(val || '').trim().toLowerCase();
 }
 
+async function fetchAllSocietyAccounts() {
+  const allRows = [];
+  let from = 0;
+
+  while (from < MAX_FETCH_ROWS) {
+    const to = from + FETCH_BATCH_SIZE - 1;
+    const { data, error } = await supabase
+      .from('society_accounts')
+      .select('*')
+      .or('status.is.null,status.neq.Deleted')
+      .order('date', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+
+    if (error) return { data: null, error };
+
+    const chunk = Array.isArray(data) ? data : [];
+    allRows.push(...chunk);
+
+    if (chunk.length < FETCH_BATCH_SIZE) break;
+    from += FETCH_BATCH_SIZE;
+  }
+
+  return { data: allRows, error: null };
+}
+
 export default function ReportsPage() {
   const { user, profile, activeRole, activeFlat, viewAllFlats, flats } = useAuth();
   const { isMarathi } = useLanguage();
@@ -104,6 +132,7 @@ export default function ReportsPage() {
 
   const [activeTab, setActiveTab] = useState(readStoredReportTab);
   const [yearFilter, setYearFilter] = useState(getCurrentYearStr);
+  const [paymentYearFilter, setPaymentYearFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   const [records, setRecords] = useState([]);
@@ -139,11 +168,7 @@ export default function ReportsPage() {
   const loadReportsData = useCallback(async () => {
     setLoading(true);
     const [accRes, leaseRes, invRes, profileRes] = await Promise.all([
-      supabase
-        .from('society_accounts')
-        .select('*')
-        .neq('status', 'Deleted')
-        .order('date', { ascending: false }),
+      fetchAllSocietyAccounts(),
       supabase
         .from('room_leases')
         .select('*')
@@ -188,34 +213,35 @@ export default function ReportsPage() {
     loadReportsData();
   }, [loadReportsData]);
 
-  const availableYears = useMemo(() => {
-    const currentYr = new Date().getFullYear();
-    let minYr = DATA_START_YEAR;
-    const yrs = new Set();
+  const buildYearList = useCallback(
+    (field) => {
+      const currentYr = new Date().getFullYear();
+      let minYr = DATA_START_YEAR;
+      const yrs = new Set();
 
-    for (let y = DATA_START_YEAR; y <= currentYr; y += 1) {
-      yrs.add(String(y));
-    }
-
-    records.forEach((r) => {
-      const y1 = Number(r?.year);
-      const y2 = Number(r?.payment_year);
-      if (y1 >= 2000 && y1 <= currentYr + 1) {
-        yrs.add(String(y1));
-        if (y1 < minYr) minYr = y1;
+      for (let y = DATA_START_YEAR; y <= currentYr; y += 1) {
+        yrs.add(String(y));
       }
-      if (y2 >= 2000 && y2 <= currentYr + 1) {
-        yrs.add(String(y2));
-        if (y2 < minYr) minYr = y2;
+
+      records.forEach((r) => {
+        const val = Number(r?.[field]);
+        if (val >= 2000 && val <= currentYr + 1) {
+          yrs.add(String(val));
+          if (val < minYr) minYr = val;
+        }
+      });
+
+      for (let y = minYr; y <= currentYr; y += 1) {
+        yrs.add(String(y));
       }
-    });
 
-    for (let y = minYr; y <= currentYr; y += 1) {
-      yrs.add(String(y));
-    }
+      return Array.from(yrs).sort((a, b) => Number(b) - Number(a));
+    },
+    [records]
+  );
 
-    return Array.from(yrs).sort((a, b) => Number(b) - Number(a));
-  }, [records]);
+  const availableYears = useMemo(() => buildYearList('year'), [buildYearList]);
+  const availablePaymentYears = useMemo(() => buildYearList('payment_year'), [buildYearList]);
 
   const triggerActiveReportAction = (labelText) => {
     const host = reportContainerRef.current;
@@ -255,12 +281,27 @@ export default function ReportsPage() {
           <select
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value)}
+            title={isMarathi ? 'एंट्री वर्ष (year)' : 'Entry Year (year)'}
             className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-bold text-slate-800 text-[11px] cursor-pointer"
           >
-            <option value="ALL">{isMarathi ? 'सर्व वर्षे (२०१३+)' : 'All Years (2013+)'}</option>
+            <option value="ALL">{isMarathi ? 'वर्ष (सर्व)' : 'Yr: All'}</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
-                {yr}
+                {isMarathi ? `वर्ष ${yr}` : `Yr ${yr}`}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={paymentYearFilter}
+            onChange={(e) => setPaymentYearFilter(e.target.value)}
+            title={isMarathi ? 'पेमेंट वर्ष (payment_year)' : 'Payment Year (payment_year)'}
+            className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-bold text-slate-800 text-[11px] cursor-pointer"
+          >
+            <option value="ALL">{isMarathi ? 'पेमेंट (सर्व)' : 'Pay: All'}</option>
+            {availablePaymentYears.map((yr) => (
+              <option key={yr} value={yr}>
+                {isMarathi ? `पे ${yr}` : `Pay ${yr}`}
               </option>
             ))}
           </select>
@@ -337,6 +378,7 @@ export default function ReportsPage() {
           <YearSummaryReport
             records={records}
             yearFilter={yearFilter}
+            paymentYearFilter={paymentYearFilter}
             statusFilter={statusFilter}
             isMarathi={isMarathi}
             actorName={actorName}
@@ -349,6 +391,8 @@ export default function ReportsPage() {
           <UserCashCustodyReport
             records={records}
             yearFilter={yearFilter}
+            paymentYearFilter={paymentYearFilter}
+            statusFilter={statusFilter}
             isMarathi={isMarathi}
             actorName={actorName}
             profilesByEmail={profilesByEmail}
@@ -360,6 +404,7 @@ export default function ReportsPage() {
           <BankReconciliationReport
             records={records}
             yearFilter={yearFilter}
+            paymentYearFilter={paymentYearFilter}
             isMarathi={isMarathi}
             actorName={actorName}
             profilesByEmail={profilesByEmail}
@@ -380,6 +425,7 @@ export default function ReportsPage() {
           <FlatDuesMatrixReport
             records={records}
             yearFilter={yearFilter}
+            paymentYearFilter={paymentYearFilter}
             allowedFlats={allowedFlats}
             viewAllFlats={viewAllFlats}
             activeFlat={activeFlat}

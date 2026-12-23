@@ -14,7 +14,12 @@ function isTransferRow(row) {
   const t = String(row?.type || '').trim().toLowerCase();
   if (t === 'transfer' || t === 'contra') return true;
   const m = String(row?.mode || '').trim().toLowerCase();
-  return m === 'cash to bank' || m === 'cash_to_bank' || m === 'bank to cash' || m === 'bank_to_cash';
+  return (
+    m === 'cash to bank' ||
+    m === 'cash_to_bank' ||
+    m === 'bank to cash' ||
+    m === 'bank_to_cash'
+  );
 }
 
 function getTransferCashDelta(row) {
@@ -40,6 +45,12 @@ function normalizeKey(val = '') {
 
 function normalizeInvoice(inv = '') {
   return String(inv || '').trim().toUpperCase();
+}
+
+function getColumnYear(row, field) {
+  const val = row?.[field];
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
 }
 
 function resolveRawActor(row) {
@@ -85,6 +96,8 @@ function buildPrintDocumentHtml({
               (tx) => `
                 <tr>
                   <td>${tx.date || '-'}</td>
+                  <td style="text-align:center;">${getColumnYear(tx, 'year') || '-'}</td>
+                  <td style="text-align:center;">${getColumnYear(tx, 'payment_year') || '-'}</td>
                   <td>${normalizeInvoice(tx.invoice_no) || '-'}</td>
                   <td>${normalizeInvoice(tx.transaction_ref) || '-'}</td>
                   <td>${tx.type || '-'}</td>
@@ -106,6 +119,8 @@ function buildPrintDocumentHtml({
                 <thead>
                   <tr>
                     <th>Date</th>
+                    <th style="text-align:center;">Year</th>
+                    <th style="text-align:center;">Pay Yr</th>
                     <th>INV</th>
                     <th>Txn Ref</th>
                     <th>Type</th>
@@ -118,7 +133,7 @@ function buildPrintDocumentHtml({
                 <tbody>
                   ${
                     txRows ||
-                    '<tr><td colspan="8" style="text-align:center; color:#64748b;">No transactions</td></tr>'
+                    '<tr><td colspan="10" style="text-align:center; color:#64748b;">No transactions</td></tr>'
                   }
                 </tbody>
               </table>
@@ -176,6 +191,8 @@ function buildPrintDocumentHtml({
 export default function UserCashCustodyReport({
   records = [],
   yearFilter = 'ALL',
+  paymentYearFilter = 'ALL',
+  statusFilter = 'ALL',
   isMarathi = false,
   actorName = 'Admin',
   profilesByEmail = {},
@@ -208,8 +225,13 @@ export default function UserCashCustodyReport({
 
     (Array.isArray(records) ? records : []).forEach((r) => {
       if (r?.status === 'Deleted') return;
-      const yr = String(r?.year || r?.payment_year || '').trim();
-      if (yearFilter !== 'ALL' && yr !== String(yearFilter)) return;
+
+      const rowYear = getColumnYear(r, 'year');
+      const rowPayYear = getColumnYear(r, 'payment_year');
+
+      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter)) return;
+      if (paymentYearFilter !== 'ALL' && rowPayYear !== String(paymentYearFilter)) return;
+      if (statusFilter !== 'ALL' && r?.status !== statusFilter) return;
 
       const userLabel = resolveDisplayName(r);
       const userKey = normalizeKey(r?.created_by_id || r?.created_by || userLabel);
@@ -281,7 +303,7 @@ export default function UserCashCustodyReport({
         return true;
       })
       .sort((a, b) => Math.abs(b.cashInHand) - Math.abs(a.cashInHand));
-  }, [records, yearFilter, search, onlyWithBalance, profilesByEmail, profilesById]);
+  }, [records, yearFilter, paymentYearFilter, statusFilter, search, onlyWithBalance, profilesByEmail, profilesById]);
 
   const selectedUserRow = useMemo(
     () => custodyRows.find((r) => r.userKey === selectedUserKey) || null,
@@ -367,6 +389,8 @@ export default function UserCashCustodyReport({
     const rows = filteredModalTransactions.map((tx) => ({
       User: selectedUserRow.user,
       Date: tx.date || '',
+      Year: getColumnYear(tx, 'year'),
+      Payment_Year: getColumnYear(tx, 'payment_year'),
       Invoice_No: normalizeInvoice(tx.invoice_no),
       Transaction_Ref: normalizeInvoice(tx.transaction_ref),
       Type: tx.type || '',
@@ -390,7 +414,7 @@ export default function UserCashCustodyReport({
     const stamp = formatReportTimestamp();
     const html = buildPrintDocumentHtml({
       title: customTitle || 'कोकण वैभव चाळ कमिटी — User Cash Custody & Expense',
-      subtitle: `Year Scope: ${yearFilter}`,
+      subtitle: `Year: ${yearFilter} • Pay Yr: ${paymentYearFilter} • Status: ${statusFilter}`,
       rows: rowsToPrint,
       includeDetails,
       stamp,
@@ -419,7 +443,7 @@ export default function UserCashCustodyReport({
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
-                ? 'कोणाकडे किती रोख रक्कम शिल्लक आहे (Transfer/Contra समाविष्ट)'
+                ? 'कोणाकडे किती रोख रक्कम शिल्लक आहे (Year / Payment Year कॉलमनुसार)'
                 : 'Click any user row to view Income, Expense & Transfer transactions'}
             </p>
           </div>
@@ -749,6 +773,7 @@ export default function UserCashCustodyReport({
                 <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
                   <tr>
                     <th className="py-2 px-2">Date</th>
+                    <th className="py-2 px-2 text-center">Yr / Pay</th>
                     <th className="py-2 px-2">INV / Ref</th>
                     <th className="py-2 px-2">Type</th>
                     <th className="py-2 px-2">Category / Flat</th>
@@ -760,7 +785,7 @@ export default function UserCashCustodyReport({
                 <tbody className="divide-y divide-slate-100">
                   {filteredModalTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="p-4 text-center text-slate-400">
+                      <td colSpan={8} className="p-4 text-center text-slate-400">
                         {isMarathi ? 'या फिल्टरमध्ये नोंदी नाहीत.' : 'No transactions in this filter.'}
                       </td>
                     </tr>
@@ -770,10 +795,15 @@ export default function UserCashCustodyReport({
                       const isIncome = tx?.type === 'Income';
                       const refStr = normalizeInvoice(tx?.transaction_ref);
                       const invStr = normalizeInvoice(tx?.invoice_no);
+                      const yrStr = getColumnYear(tx, 'year');
+                      const payStr = getColumnYear(tx, 'payment_year');
 
                       return (
                         <tr key={tx.id || `${tx.date}-${tx.invoice_no}-${tx.amount}`}>
                           <td className="py-1.5 px-2 whitespace-nowrap">{tx.date || '-'}</td>
+                          <td className="py-1.5 px-2 whitespace-nowrap text-center text-slate-600 tabular-nums">
+                            {yrStr || '-'} / {payStr || '-'}
+                          </td>
                           <td className="py-1.5 px-2 whitespace-nowrap font-mono font-bold text-slate-700">
                             {invStr || '-'}
                             {refStr ? ` • ${refStr}` : ''}
