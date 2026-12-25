@@ -1,13 +1,21 @@
 // src/components/accounts/AccountEntryModal.jsx
-import React, { useEffect, useState } from 'react';
-import { Tag, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Tag, X } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
-import { getSystemYear } from '../../utils/accountsHelpers';
+import {
+  buildAccountEndpointOptions,
+  buildBankAccountOptions,
+  getSystemYear,
+  isTransferMode,
+  normalizeBankCode,
+  TRANSFER_MODES,
+} from '../../utils/accountsHelpers';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 
 const UPPER_ACRONYMS = new Set([
   'NOC',
   'FD',
+  'SBI',
   'UPI',
   'NEFT',
   'RTGS',
@@ -25,6 +33,9 @@ const UPPER_ACRONYMS = new Set([
 const TRANSFER_CATEGORIES = [
   'Cash Deposit to Bank',
   'Bank Withdrawal to Cash',
+  'Bank to Bank Transfer',
+  'Bank to Investment / FD',
+  'Investment / FD to Bank',
 ];
 
 function toProperCase(text = '') {
@@ -53,6 +64,31 @@ function normalizeTransactionRef(ref = '') {
   return String(ref || '').trim().toUpperCase();
 }
 
+function isCashModeValue(mode = '') {
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash' || m === 'रोख';
+}
+
+function inferTransferMode(fromAcc = '', toAcc = '', fallback = 'Bank to Bank') {
+  const from = String(fromAcc || '').trim().toUpperCase();
+  const to = String(toAcc || '').trim().toUpperCase();
+  if (!from || !to) return fallback;
+  if (to === 'INVESTMENT_FD' && from !== 'INVESTMENT_FD') return 'Bank to Investment';
+  if (from === 'INVESTMENT_FD' && to !== 'INVESTMENT_FD') return 'Investment to Bank';
+  if (from === 'CASH' && to !== 'CASH') return 'Cash to Bank';
+  if (to === 'CASH' && from !== 'CASH') return 'Bank to Cash';
+  if (from !== 'CASH' && to !== 'CASH') return 'Bank to Bank';
+  return fallback;
+}
+
+function getTransferModeLabel(mode) {
+  if (mode === 'Cash to Bank') return 'Cash → Bank/UPI';
+  if (mode === 'Bank to Cash') return 'Bank/UPI → Cash';
+  if (mode === 'Bank to Investment') return 'Bank → Investment / FD';
+  if (mode === 'Investment to Bank') return 'Investment / FD → Bank';
+  return 'Bank → Bank';
+}
+
 export default function AccountEntryModal({
   open,
   onClose,
@@ -60,6 +96,7 @@ export default function AccountEntryModal({
   categoriesByType,
   onAddCustomCategory,
   societyFlats,
+  bankAccounts = [],
   isMarathi,
   isSuperadmin,
   actorName,
@@ -72,23 +109,65 @@ export default function AccountEntryModal({
   const [newCategoryDraft, setNewCategoryDraft] = useState('');
   const [editReason, setEditReason] = useState('');
 
+  const [customBanks, setCustomBanks] = useState([]);
+  const [addingBankTarget, setAddingBankTarget] = useState(null); // 'from' | 'to' | 'income_to' | 'expense_from' | null
+  const [newBankDraft, setNewBankDraft] = useState('');
+
+  const bankOptions = useMemo(
+    () => buildBankAccountOptions([...bankAccounts, ...customBanks]),
+    [bankAccounts, customBanks]
+  );
+
+  const endpointOptions = useMemo(
+    () => buildAccountEndpointOptions([...bankAccounts, ...customBanks]),
+    [bankAccounts, customBanks]
+  );
+
   useEffect(() => {
     if (open) {
       const isNew = !initialForm?.id;
+      const nextMode = initialForm?.mode || 'UPI';
+      const nextFrom =
+        normalizeBankCode(initialForm?.from_account) ||
+        initialForm?.from_account ||
+        (initialForm?.type === 'Transfer'
+          ? 'CASH'
+          : initialForm?.type === 'Expense' && !isCashModeValue(nextMode)
+          ? 'SARASWAT_BANK'
+          : '');
+      const nextTo =
+        normalizeBankCode(initialForm?.to_account) ||
+        initialForm?.to_account ||
+        (initialForm?.type === 'Transfer'
+          ? 'SARASWAT_BANK'
+          : initialForm?.type === 'Income' && !isCashModeValue(nextMode)
+          ? 'SARASWAT_BANK'
+          : '');
+
       setForm(
         isNew
           ? {
               ...initialForm,
+              mode:
+                initialForm?.type === 'Transfer'
+                  ? inferTransferMode(nextFrom, nextTo, 'Cash to Bank')
+                  : nextMode,
               transaction_ref: initialForm?.transaction_ref || '',
+              from_account: nextFrom,
+              to_account: nextTo,
               status: 'Pending',
             }
           : {
               ...initialForm,
               transaction_ref: initialForm?.transaction_ref || '',
+              from_account: nextFrom,
+              to_account: nextTo,
             }
       );
       setCreatingCategory(false);
       setNewCategoryDraft('');
+      setAddingBankTarget(null);
+      setNewBankDraft('');
       setEditReason('');
     }
   }, [open, initialForm]);
@@ -98,6 +177,7 @@ export default function AccountEntryModal({
   const isEditing = Boolean(form.id);
   const isTransfer = String(form.type || '').toLowerCase() === 'transfer';
   const isIncome = form.type === 'Income';
+  const isCashSelected = isCashModeValue(form.mode);
   const activeCategories = isTransfer
     ? TRANSFER_CATEGORIES
     : categoriesByType[form.type] || [];
@@ -105,15 +185,21 @@ export default function AccountEntryModal({
   const handleTypeSwitch = (nextType) => {
     setCreatingCategory(false);
     setNewCategoryDraft('');
+    setAddingBankTarget(null);
+    setNewBankDraft('');
 
     if (nextType === 'Transfer') {
+      const nextFrom = form.from_account || 'CASH';
+      const nextTo = form.to_account || 'SARASWAT_BANK';
       setForm((f) => ({
         ...f,
         type: 'Transfer',
         category: TRANSFER_CATEGORIES.includes(f.category)
           ? f.category
           : TRANSFER_CATEGORIES[0],
-        mode: f.mode === 'Bank to Cash' ? 'Bank to Cash' : 'Cash to Bank',
+        from_account: nextFrom,
+        to_account: nextTo,
+        mode: inferTransferMode(nextFrom, nextTo, isTransferMode(f.mode) ? f.mode : 'Cash to Bank'),
         status: 'Paid',
         flat_no: '',
       }));
@@ -121,13 +207,71 @@ export default function AccountEntryModal({
     }
 
     const list = categoriesByType[nextType] || [];
+    const nextMode = isTransferMode(form.mode) ? 'UPI' : form.mode;
     setForm((f) => ({
       ...f,
       type: nextType,
       category: list.includes(f.category) ? f.category : list[0] || '',
-      mode:
-        f.mode === 'Cash to Bank' || f.mode === 'Bank to Cash' ? 'UPI' : f.mode,
+      mode: nextMode,
+      from_account:
+        nextType === 'Expense' && !isCashModeValue(nextMode)
+          ? f.from_account || 'SARASWAT_BANK'
+          : '',
+      to_account:
+        nextType === 'Income' && !isCashModeValue(nextMode)
+          ? f.to_account || 'SARASWAT_BANK'
+          : '',
     }));
+  };
+
+  const handleTransferAccountChange = (field, value) => {
+    setForm((f) => {
+      const nextFrom = field === 'from_account' ? value : f.from_account;
+      const nextTo = field === 'to_account' ? value : f.to_account;
+      const inferredMode = inferTransferMode(nextFrom, nextTo, f.mode);
+      return {
+        ...f,
+        [field]: value,
+        mode: inferredMode,
+      };
+    });
+  };
+
+  const handleModeChange = (nextMode) => {
+    const cash = isCashModeValue(nextMode);
+    setForm((f) => ({
+      ...f,
+      mode: nextMode,
+      from_account:
+        f.type === 'Expense' ? (cash ? '' : f.from_account || 'SARASWAT_BANK') : f.from_account,
+      to_account:
+        f.type === 'Income' ? (cash ? '' : f.to_account || 'SARASWAT_BANK') : f.to_account,
+    }));
+  };
+
+  const handleAddCustomBank = (target) => {
+    const cleanLabel = String(newBankDraft || '').trim();
+    const code = normalizeBankCode(cleanLabel);
+    if (!code) {
+      showWarning(
+        isMarathi ? 'बँकेचे नाव टाका' : 'Enter Bank Name',
+        isMarathi ? 'कृपया नवीन बँकेचे नाव भरा.' : 'Please enter a new bank name.'
+      );
+      return;
+    }
+
+    setCustomBanks((prev) => [
+      ...prev.filter((b) => b.code !== code),
+      { code, name: toProperCase(cleanLabel) || code },
+    ]);
+
+    if (target === 'from') handleTransferAccountChange('from_account', code);
+    else if (target === 'to') handleTransferAccountChange('to_account', code);
+    else if (target === 'income_to') setForm((f) => ({ ...f, to_account: code }));
+    else if (target === 'expense_from') setForm((f) => ({ ...f, from_account: code }));
+
+    setNewBankDraft('');
+    setAddingBankTarget(null);
   };
 
   const handleCreateCategory = () => {
@@ -160,6 +304,16 @@ export default function AccountEntryModal({
       return;
     }
 
+    if (isTransfer && form.from_account && form.to_account && form.from_account === form.to_account) {
+      showWarning(
+        isMarathi ? 'खाती वेगळी निवडा' : 'Select Different Accounts',
+        isMarathi
+          ? 'From Account आणि To Account सारखे असू शकत नाहीत.'
+          : 'From Account and To Account cannot be the same.'
+      );
+      return;
+    }
+
     const cleanReason = editReason.trim();
     if (isEditing && cleanReason.length < 5) {
       showWarning(
@@ -176,6 +330,22 @@ export default function AccountEntryModal({
       ? Number(form.payment_year) || sysYearNum
       : sysYearNum;
 
+    const resolvedFromAccount = isTransfer
+      ? form.from_account || null
+      : !isIncome && !isCashSelected
+      ? form.from_account || 'SARASWAT_BANK'
+      : null;
+
+    const resolvedToAccount = isTransfer
+      ? form.to_account || null
+      : isIncome && !isCashSelected
+      ? form.to_account || 'SARASWAT_BANK'
+      : null;
+
+    const resolvedMode = isTransfer
+      ? form.mode || inferTransferMode(resolvedFromAccount, resolvedToAccount, 'Bank to Bank')
+      : form.mode;
+
     setSaving(true);
     const payload = {
       invoice_no: normalizeInvoiceNo(form.invoice_no) || null,
@@ -185,10 +355,12 @@ export default function AccountEntryModal({
       type: form.type,
       category: toProperCase(form.category),
       flat_no: isTransfer ? null : String(form.flat_no || '').trim() || null,
+      from_account: resolvedFromAccount,
+      to_account: resolvedToAccount,
       amount: numericAmount,
       date: form.date,
       status: isTransfer ? 'Paid' : form.status || 'Pending',
-      mode: form.mode,
+      mode: resolvedMode,
       description: toProperCase(form.description) || null,
       note: toProperCase(form.note) || null,
       updated_date: new Date().toISOString(),
@@ -250,6 +422,36 @@ export default function AccountEntryModal({
     ? 'bg-emerald-600 hover:bg-emerald-700'
     : 'bg-rose-600 hover:bg-rose-700';
 
+  const renderCustomBankInput = (target) => (
+    <div className="flex gap-1 mt-1.5">
+      <input
+        type="text"
+        autoFocus
+        value={newBankDraft}
+        onChange={(e) => setNewBankDraft(e.target.value)}
+        placeholder={isMarathi ? 'उदा. HDFC / ICICI / BOM...' : 'e.g. HDFC / ICICI / BOM...'}
+        className="flex-1 px-2.5 py-1 rounded-xl border border-slate-300 bg-white focus:outline-none"
+      />
+      <button
+        type="button"
+        onClick={() => handleAddCustomBank(target)}
+        className="px-2.5 py-1 rounded-xl bg-indigo-600 text-white font-extrabold cursor-pointer"
+      >
+        {isMarathi ? 'जोडा' : 'Add'}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setAddingBankTarget(null);
+          setNewBankDraft('');
+        }}
+        className="px-2 py-1 rounded-xl bg-slate-200 text-slate-700 font-bold cursor-pointer"
+      >
+        ✕
+      </button>
+    </div>
+  );
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-2.5 sm:p-4">
       <form
@@ -274,8 +476,8 @@ export default function AccountEntryModal({
                 : 'Edit Expense'
               : isTransfer
               ? isMarathi
-                ? 'नवीन ट्रान्सफर (Cash ↔ Bank)'
-                : 'New Transfer (Cash ↔ Bank)'
+                ? 'नवीन ट्रान्सफर (Cash ↔ Bank ↔ FD)'
+                : 'New Transfer (Cash ↔ Bank ↔ FD)'
               : isIncome
               ? isMarathi
                 ? 'नवीन जमा (Income)'
@@ -414,6 +616,142 @@ export default function AccountEntryModal({
                 }`}
               />
             </div>
+
+            {isTransfer && (
+              <>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-sky-900">
+                      {isMarathi ? 'कोठून गेले (From Account) *' : 'From Account *'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingBankTarget((t) => (t === 'from' ? null : 'from'));
+                        setNewBankDraft('');
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-indigo-700 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{isMarathi ? 'नवीन बँक' : 'New Bank'}</span>
+                    </button>
+                  </div>
+                  <select
+                    value={form.from_account || 'CASH'}
+                    onChange={(e) => handleTransferAccountChange('from_account', e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-sky-300 bg-white font-bold text-slate-800 cursor-pointer"
+                  >
+                    {endpointOptions.map((ep) => (
+                      <option key={ep.value} value={ep.value}>
+                        {isMarathi ? ep.mr : ep.en}
+                      </option>
+                    ))}
+                  </select>
+                  {addingBankTarget === 'from' && renderCustomBankInput('from')}
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-sky-900">
+                      {isMarathi ? 'कोठे आले (To Account) *' : 'To Account *'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingBankTarget((t) => (t === 'to' ? null : 'to'));
+                        setNewBankDraft('');
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-indigo-700 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{isMarathi ? 'नवीन बँक' : 'New Bank'}</span>
+                    </button>
+                  </div>
+                  <select
+                    value={form.to_account || 'SARASWAT_BANK'}
+                    onChange={(e) => handleTransferAccountChange('to_account', e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-sky-300 bg-white font-bold text-slate-800 cursor-pointer"
+                  >
+                    {endpointOptions.map((ep) => (
+                      <option key={ep.value} value={ep.value}>
+                        {isMarathi ? ep.mr : ep.en}
+                      </option>
+                    ))}
+                  </select>
+                  {addingBankTarget === 'to' && renderCustomBankInput('to')}
+                </div>
+              </>
+            )}
+
+            {!isTransfer && isIncome && !isCashSelected && (
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-emerald-900">
+                    {isMarathi
+                      ? 'कोणत्या बँक खात्यात जमा झाले? (Bank Account)'
+                      : 'Deposited To Bank Account'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingBankTarget((t) => (t === 'income_to' ? null : 'income_to'));
+                      setNewBankDraft('');
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-indigo-700 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{isMarathi ? 'नवीन बँक' : 'New Bank'}</span>
+                  </button>
+                </div>
+                <select
+                  value={form.to_account || 'SARASWAT_BANK'}
+                  onChange={(e) => setForm((f) => ({ ...f, to_account: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-white font-bold text-slate-800 cursor-pointer"
+                >
+                  {bankOptions.map((bank) => (
+                    <option key={bank.value} value={bank.value}>
+                      {isMarathi ? bank.mr : bank.en}
+                    </option>
+                  ))}
+                </select>
+                {addingBankTarget === 'income_to' && renderCustomBankInput('income_to')}
+              </div>
+            )}
+
+            {!isTransfer && !isIncome && !isCashSelected && (
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-rose-900">
+                    {isMarathi
+                      ? 'कोणत्या बँक खात्यातून खर्च केला? (From Bank Account)'
+                      : 'Paid From Bank Account'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingBankTarget((t) => (t === 'expense_from' ? null : 'expense_from'));
+                      setNewBankDraft('');
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-indigo-700 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{isMarathi ? 'नवीन बँक' : 'New Bank'}</span>
+                  </button>
+                </div>
+                <select
+                  value={form.from_account || 'SARASWAT_BANK'}
+                  onChange={(e) => setForm((f) => ({ ...f, from_account: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-rose-300 bg-white font-bold text-slate-800 cursor-pointer"
+                >
+                  {bankOptions.map((bank) => (
+                    <option key={bank.value} value={bank.value}>
+                      {isMarathi ? bank.mr : bank.en}
+                    </option>
+                  ))}
+                </select>
+                {addingBankTarget === 'expense_from' && renderCustomBankInput('expense_from')}
+              </div>
+            )}
           </div>
 
           <div className="p-2.5 sm:p-3 rounded-2xl border border-slate-200 bg-slate-50/70 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
@@ -465,7 +803,13 @@ export default function AccountEntryModal({
               />
             </div>
 
-            <div className={isTransfer ? 'col-span-2 sm:col-span-2 lg:col-span-2' : 'col-span-2 sm:col-span-2 lg:col-span-1'}>
+            <div
+              className={
+                isTransfer
+                  ? 'col-span-2 sm:col-span-2 lg:col-span-2'
+                  : 'col-span-2 sm:col-span-2 lg:col-span-1'
+              }
+            >
               <label className="block font-bold text-slate-700 mb-0.5">
                 {isMarathi ? 'Txn ID / Ref' : 'Txn Ref'}
               </label>
@@ -519,16 +863,19 @@ export default function AccountEntryModal({
               {isTransfer ? (
                 <select
                   value={form.mode}
-                  onChange={(e) => setForm((f) => ({ ...f, mode: e.target.value }))}
+                  onChange={(e) => handleModeChange(e.target.value)}
                   className="w-full px-2 py-1.5 rounded-xl border border-sky-300 bg-white font-bold text-sky-900"
                 >
-                  <option value="Cash to Bank">Cash → Bank/UPI</option>
-                  <option value="Bank to Cash">Bank/UPI → Cash</option>
+                  {TRANSFER_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {getTransferModeLabel(m)}
+                    </option>
+                  ))}
                 </select>
               ) : (
                 <select
                   value={form.mode}
-                  onChange={(e) => setForm((f) => ({ ...f, mode: e.target.value }))}
+                  onChange={(e) => handleModeChange(e.target.value)}
                   className="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
                 >
                   <option value="UPI">UPI</option>
@@ -568,8 +915,8 @@ export default function AccountEntryModal({
                 placeholder={
                   isTransfer
                     ? isMarathi
-                      ? 'उदा. बँक डिपॉझिट स्लिप क्र. व जमा केलेले कलेक्शन...'
-                      : 'e.g. Deposit slip no. & collections deposited...'
+                      ? 'उदा. पोस्टातून सारस्वतमध्ये ₹1L / FD साठी...'
+                      : 'e.g. Post to Saraswat ₹1L / FD transfer...'
                     : isMarathi
                     ? 'व्यवहाराचा पूर्ण तपशील येथे लिहा...'
                     : 'Write full transaction description here...'

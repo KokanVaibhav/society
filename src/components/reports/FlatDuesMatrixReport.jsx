@@ -10,9 +10,25 @@ function isCashMode(mode) {
   return m === 'cash' || m === 'रोख';
 }
 
+function getStrictColumnYear(row, field) {
+  const val = row?.[field];
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
+}
+
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export default function FlatDuesMatrixReport({
   records = [],
   yearFilter = 'ALL',
+  paymentYearFilter = 'ALL',
+  statusFilter = 'ALL',
   isMarathi = false,
   actorName = 'Admin',
 }) {
@@ -26,11 +42,22 @@ export default function FlatDuesMatrixReport({
 
     (Array.isArray(records) ? records : []).forEach((r) => {
       if (!r || r.type !== 'Income' || r.status === 'Deleted') return;
+      if (statusFilter !== 'ALL' && r.status !== statusFilter) return;
+
       const flatNo = String(r.flat_no || '').trim();
       if (!flatNo) return;
 
-      const yr = String(r.year || r.payment_year || '').trim();
-      if (yearFilter !== 'ALL' && yr !== String(yearFilter)) return;
+      const rowYear = getStrictColumnYear(r, 'year');
+      const rowPayYear = getStrictColumnYear(r, 'payment_year');
+
+      // Strict AND combination on year & payment_year columns (no date fallback)
+      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter).trim()) return;
+      if (
+        paymentYearFilter !== 'ALL' &&
+        rowPayYear !== String(paymentYearFilter).trim()
+      ) {
+        return;
+      }
 
       if (!map.has(flatNo)) {
         map.set(flatNo, {
@@ -69,9 +96,15 @@ export default function FlatDuesMatrixReport({
           billedTotal,
         };
       })
-      .filter((r) => (!q ? true : r.flatNo.toLowerCase() === q || r.flatNo.toLowerCase().includes(q)))
-      .sort((a, b) => a.flatNo.localeCompare(b.flatNo, undefined, { numeric: true }));
-  }, [records, yearFilter, search]);
+      .filter((r) =>
+        !q ? true : r.flatNo.toLowerCase() === q || r.flatNo.toLowerCase().includes(q)
+      )
+      .sort((a, b) => {
+        const numCmp = a.flatNo.localeCompare(b.flatNo, undefined, { numeric: true });
+        if (numCmp !== 0) return numCmp;
+        return b.billCount - a.billCount;
+      });
+  }, [records, yearFilter, paymentYearFilter, statusFilter, search]);
 
   const totals = useMemo(() => {
     return flatRows.reduce(
@@ -81,8 +114,16 @@ export default function FlatDuesMatrixReport({
         paidTotal: acc.paidTotal + r.paidTotal,
         requestedTotal: acc.requestedTotal + r.requestedTotal,
         pendingTotal: acc.pendingTotal + r.pendingTotal,
+        billCount: acc.billCount + r.billCount,
       }),
-      { paidCash: 0, paidOnline: 0, paidTotal: 0, requestedTotal: 0, pendingTotal: 0 }
+      {
+        paidCash: 0,
+        paidOnline: 0,
+        paidTotal: 0,
+        requestedTotal: 0,
+        pendingTotal: 0,
+        billCount: 0,
+      }
     );
   }, [flatRows]);
 
@@ -114,13 +155,13 @@ export default function FlatDuesMatrixReport({
       .map(
         (r) => `
           <tr>
-            <td style="font-weight:800;">Flat ${r.flatNo}</td>
-            <td style="text-align:center;">${r.billCount}</td>
-            <td style="text-align:right;">${formatINR(r.paidCash)}</td>
-            <td style="text-align:right;">${formatINR(r.paidOnline)}</td>
-            <td style="text-align:right; font-weight:700;">${formatINR(r.paidTotal)}</td>
-            <td style="text-align:right;">${formatINR(r.requestedTotal)}</td>
-            <td style="text-align:right; font-weight:800;">${formatINR(r.pendingTotal)}</td>
+            <td style="font-weight:800;">Flat ${escapeHtml(r.flatNo)}</td>
+            <td style="text-align:center;">${escapeHtml(r.billCount)}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.paidCash))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.paidOnline))}</td>
+            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.paidTotal))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.requestedTotal))}</td>
+            <td style="text-align:right; font-weight:800;">${escapeHtml(formatINR(r.pendingTotal))}</td>
           </tr>
         `
       )
@@ -136,16 +177,45 @@ export default function FlatDuesMatrixReport({
             @page { size: A4 portrait; margin: 12mm; }
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-            .sub { font-size:11px; color:#475569; margin-bottom:12px; }
+            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
             table { width:100%; border-collapse:collapse; font-size:11px; }
             th, td { border:1px solid #cbd5e1; padding:6px; }
             th { background:#f1f5f9; text-align:left; }
+            tfoot td { background:#e2e8f0; font-weight:900; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
             .footer { margin-top:16px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
           </style>
         </head>
         <body>
           <h2>कोकण वैभव चाळ कमिटी — Flat-wise Dues &amp; Collection Matrix (All Flats)</h2>
-          <div class="sub">Year Scope: ${yearFilter}</div>
+          <div class="sub">Year: ${escapeHtml(yearFilter)} • Pay Yr: ${escapeHtml(paymentYearFilter)} • Status: ${escapeHtml(statusFilter)}</div>
+          <div class="cards">
+            <div class="card">
+              <div class="card-lbl">Total Paid</div>
+              <div class="card-val">${escapeHtml(formatINR(totals.paidTotal))}</div>
+              <div class="card-sub">Cash: ${escapeHtml(formatINR(totals.paidCash))} • Online: ${escapeHtml(formatINR(totals.paidOnline))}</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Requested</div>
+              <div class="card-val">${escapeHtml(formatINR(totals.requestedTotal))}</div>
+              <div class="card-sub">Awaiting approval</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Total Pending</div>
+              <div class="card-val">${escapeHtml(formatINR(totals.pendingTotal))}</div>
+              <div class="card-sub">Unpaid dues</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Flats Listed</div>
+              <div class="card-val">${flatRows.length}</div>
+              <div class="card-sub">Bills: ${totals.billCount}</div>
+            </div>
+          </div>
           <table>
             <thead>
               <tr>
@@ -159,9 +229,20 @@ export default function FlatDuesMatrixReport({
               </tr>
             </thead>
             <tbody>${bodyRows}</tbody>
+            <tfoot>
+              <tr>
+                <td>TOTAL (${flatRows.length})</td>
+                <td style="text-align:center;">${totals.billCount}</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidCash))}</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidOnline))}</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidTotal))}</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(totals.requestedTotal))}</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(totals.pendingTotal))}</td>
+              </tr>
+            </tfoot>
           </table>
           <div class="footer">
-            <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
         </body>
@@ -185,7 +266,9 @@ export default function FlatDuesMatrixReport({
           </div>
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
-              {isMarathi ? 'फ्लॅटनिहाय देयके व जमा मॅट्रिक्स (सर्व फ्लॅट्स)' : 'Flat-wise Dues & Collection Matrix (All Flats)'}
+              {isMarathi
+                ? 'फ्लॅटनिहाय देयके व जमा मॅट्रिक्स (सर्व फ्लॅट्स)'
+                : 'Flat-wise Dues & Collection Matrix (All Flats)'}
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
@@ -316,6 +399,21 @@ export default function FlatDuesMatrixReport({
               ))
             )}
           </tbody>
+          {flatRows.length > 0 && (
+            <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900 tabular-nums">
+              <tr>
+                <td className="px-3.5 py-2.5">
+                  {isMarathi ? `एकूण (${fmtNum(flatRows.length)})` : `TOTAL (${flatRows.length})`}
+                </td>
+                <td className="px-3.5 py-2.5 text-center">{fmtNum(totals.billCount)}</td>
+                <td className="px-3.5 py-2.5 text-right">{fmtAmt(totals.paidCash)}</td>
+                <td className="px-3.5 py-2.5 text-right">{fmtAmt(totals.paidOnline)}</td>
+                <td className="px-3.5 py-2.5 text-right text-emerald-800">{fmtAmt(totals.paidTotal)}</td>
+                <td className="px-3.5 py-2.5 text-right text-amber-800">{fmtAmt(totals.requestedTotal)}</td>
+                <td className="px-3.5 py-2.5 text-right text-rose-800">{fmtAmt(totals.pendingTotal)}</td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
@@ -343,4 +441,3 @@ export default function FlatDuesMatrixReport({
     </div>
   );
 }
-

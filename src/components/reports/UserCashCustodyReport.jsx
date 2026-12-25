@@ -3,7 +3,21 @@ import React, { useMemo, useState } from 'react';
 import { Download, Printer, WalletCards, Search, Eye, X } from 'lucide-react';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
+import {
+  isBankToBankMode,
+  isBankToCashMode,
+  isCashToBankMode,
+  isTransferMode,
+} from '../../utils/accountsHelpers';
 import { showSuccess, showWarning } from '../../utils/alert';
+
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 function isCashMode(mode) {
   const m = String(mode || '').trim().toLowerCase();
@@ -13,30 +27,56 @@ function isCashMode(mode) {
 function isTransferRow(row) {
   const t = String(row?.type || '').trim().toLowerCase();
   if (t === 'transfer' || t === 'contra') return true;
-  const m = String(row?.mode || '').trim().toLowerCase();
+  if (isTransferMode(row?.mode)) return true;
+  const cat = String(row?.category || '').trim().toLowerCase();
   return (
-    m === 'cash to bank' ||
-    m === 'cash_to_bank' ||
-    m === 'bank to cash' ||
-    m === 'bank_to_cash'
+    cat.includes('contra') ||
+    cat.includes('cash deposit to bank') ||
+    cat.includes('bank withdrawal to cash') ||
+    cat.includes('bank to bank') ||
+    cat.includes('bank transfer')
   );
 }
 
 function getTransferCashDelta(row) {
   const amt = Number(row?.amount) || 0;
-  const mode = String(row?.mode || '').trim().toLowerCase();
-  const hay = `${mode} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
+  const mode = String(row?.mode || '').trim();
+  const modeLower = mode.toLowerCase();
+  const hay = `${modeLower} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
+
+  if (isBankToBankMode(mode) || hay.includes('bank to bank') || hay.includes('bank_to_bank')) {
+    return 0; // Bank -> Bank has 0 cash-in-hand impact
+  }
 
   if (
-    mode.includes('bank to cash') ||
-    mode.includes('bank_to_cash') ||
-    mode.includes('bank->cash') ||
+    isBankToCashMode(mode) ||
+    modeLower.includes('bank to cash') ||
+    modeLower.includes('bank_to_cash') ||
+    modeLower.includes('bank->cash') ||
     hay.includes('withdrawal') ||
     hay.includes('withdraw')
   ) {
     return amt; // Bank -> Cash (increases cash in hand)
   }
-  return -amt; // Cash -> Bank (decreases cash in hand)
+
+  if (
+    isCashToBankMode(mode) ||
+    modeLower.includes('cash to bank') ||
+    modeLower.includes('cash_to_bank') ||
+    modeLower.includes('cash->bank') ||
+    hay.includes('deposit to bank')
+  ) {
+    return -amt; // Cash -> Bank (decreases cash in hand)
+  }
+
+  return 0;
+}
+
+function getTransferBadge(mode) {
+  if (isBankToBankMode(mode)) return 'B→B';
+  if (isCashToBankMode(mode)) return 'C→B';
+  if (isBankToCashMode(mode)) return 'B→C';
+  return mode || 'TRANSFER';
 }
 
 function normalizeKey(val = '') {
@@ -67,6 +107,7 @@ function buildPrintDocumentHtml({
   title,
   subtitle,
   rows,
+  totals,
   includeDetails,
   stamp,
   actorName,
@@ -75,14 +116,15 @@ function buildPrintDocumentHtml({
     .map(
       (r) => `
         <tr>
-          <td style="font-weight:700;">${r.user}</td>
-          <td style="text-align:right;">${formatINR(r.cashCollected)}</td>
-          <td style="text-align:right;">${formatINR(r.onlineCollected)}</td>
-          <td style="text-align:right;">${formatINR(r.cashExpense)}</td>
-          <td style="text-align:right;">${formatINR(r.onlineExpense)}</td>
-          <td style="text-align:right;">${formatINR(r.cashTransferNet)}</td>
-          <td style="text-align:right; font-weight:800;">${formatINR(r.cashInHand)}</td>
-          <td style="text-align:center;">${r.paidCount}</td>
+          <td style="font-weight:700;">${escapeHtml(r.user)}</td>
+          <td style="text-align:right;">${escapeHtml(formatINR(r.cashCollected))}</td>
+          <td style="text-align:right;">${escapeHtml(formatINR(r.onlineCollected))}</td>
+          <td style="text-align:right;">${escapeHtml(formatINR(r.cashExpense))}</td>
+          <td style="text-align:right;">${escapeHtml(formatINR(r.onlineExpense))}</td>
+          <td style="text-align:right;">${escapeHtml(formatINR(r.cashTransferNet))}</td>
+          <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.totalIncome + r.totalExpense))}</td>
+          <td style="text-align:right; font-weight:800;">${escapeHtml(formatINR(r.cashInHand))}</td>
+          <td style="text-align:center;">${escapeHtml(r.paidCount)}</td>
         </tr>
       `
     )
@@ -95,16 +137,16 @@ function buildPrintDocumentHtml({
             .map(
               (tx) => `
                 <tr>
-                  <td>${tx.date || '-'}</td>
-                  <td style="text-align:center;">${getColumnYear(tx, 'year') || '-'}</td>
-                  <td style="text-align:center;">${getColumnYear(tx, 'payment_year') || '-'}</td>
-                  <td>${normalizeInvoice(tx.invoice_no) || '-'}</td>
-                  <td>${normalizeInvoice(tx.transaction_ref) || '-'}</td>
-                  <td>${tx.type || '-'}</td>
-                  <td>${tx.category || '-'}${tx.flat_no ? ` (Flat ${tx.flat_no})` : ''}</td>
-                  <td>${tx.mode || '-'}</td>
-                  <td>${tx.status || '-'}</td>
-                  <td style="text-align:right; font-weight:700;">${formatINR(tx.amount)}</td>
+                  <td>${escapeHtml(tx.date || '-')}</td>
+                  <td style="text-align:center;">${escapeHtml(getColumnYear(tx, 'year') || '-')}</td>
+                  <td style="text-align:center;">${escapeHtml(getColumnYear(tx, 'payment_year') || '-')}</td>
+                  <td>${escapeHtml(normalizeInvoice(tx.invoice_no) || '-')}</td>
+                  <td>${escapeHtml(normalizeInvoice(tx.transaction_ref) || '-')}</td>
+                  <td>${escapeHtml(tx.type || '-')}</td>
+                  <td>${escapeHtml(tx.category || '-')}${tx.flat_no ? ` (Flat ${escapeHtml(tx.flat_no)})` : ''}</td>
+                  <td>${escapeHtml(isTransferRow(tx) ? `${tx.mode || 'Transfer'} (${getTransferBadge(tx.mode)})` : tx.mode || '-')}</td>
+                  <td>${escapeHtml(tx.status || '-')}</td>
+                  <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(tx.amount))}</td>
                 </tr>
               `
             )
@@ -113,7 +155,7 @@ function buildPrintDocumentHtml({
           return `
             <div style="page-break-inside:avoid; margin-top:16px;">
               <h3 style="margin:0 0 6px; font-size:13px; color:#0f172a;">
-                ${r.user} — Transactions (Cash In Hand: ${formatINR(r.cashInHand)})
+                ${escapeHtml(r.user)} — Transactions (Cash In Hand: ${escapeHtml(formatINR(r.cashInHand))})
               </h3>
               <table>
                 <thead>
@@ -148,21 +190,33 @@ function buildPrintDocumentHtml({
     <html lang="mr">
       <head>
         <meta charset="utf-8" />
-        <title>${title}</title>
+        <title>${escapeHtml(title)}</title>
         <style>
-          @page { size: A4 portrait; margin: 12mm; }
+          @page { size: A4 landscape; margin: 10mm; }
           body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
-          h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-          .sub { font-size:11px; color:#475569; margin-bottom:12px; }
-          table { width:100%; border-collapse:collapse; font-size:10px; }
-          th, td { border:1px solid #cbd5e1; padding:5px 6px; }
+          h2 { margin:0 0 2px; color:#1e3a8a; font-size:17px; }
+          .sub { font-size:10.5px; color:#475569; margin-bottom:10px; }
+          .cards { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; margin-bottom:12px; }
+          .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+          .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+          .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+          table { width:100%; border-collapse:collapse; font-size:9.5px; }
+          th, td { border:1px solid #cbd5e1; padding:4px 6px; }
           th { background:#f1f5f9; text-align:left; }
-          .footer { margin-top:16px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
+          tfoot td { background:#e2e8f0; font-weight:900; }
+          .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
         </style>
       </head>
       <body>
-        <h2>${title}</h2>
-        <div class="sub">${subtitle}</div>
+        <h2>${escapeHtml(title)}</h2>
+        <div class="sub">${escapeHtml(subtitle)}</div>
+        <div class="cards">
+          <div class="card"><div class="card-lbl">Cash Collected</div><div class="card-val">${escapeHtml(formatINR(totals.cashCollected))}</div></div>
+          <div class="card"><div class="card-lbl">Online Collected</div><div class="card-val">${escapeHtml(formatINR(totals.onlineCollected))}</div></div>
+          <div class="card"><div class="card-lbl">Cash Expense</div><div class="card-val">${escapeHtml(formatINR(totals.cashExpense))}</div></div>
+          <div class="card"><div class="card-lbl">Online Expense</div><div class="card-val">${escapeHtml(formatINR(totals.onlineExpense))}</div></div>
+          <div class="card"><div class="card-lbl">Total Cash in Hand</div><div class="card-val">${escapeHtml(formatINR(totals.cashInHand))}</div></div>
+        </div>
         <table>
           <thead>
             <tr>
@@ -172,15 +226,29 @@ function buildPrintDocumentHtml({
               <th style="text-align:right;">Cash Exp</th>
               <th style="text-align:right;">Online Exp</th>
               <th style="text-align:right;">Transfer Net</th>
+              <th style="text-align:right;">Total (Inc+Exp)</th>
               <th style="text-align:right;">Cash in Hand</th>
               <th style="text-align:center;">Paid Tx</th>
             </tr>
           </thead>
           <tbody>${summaryRowsHtml}</tbody>
+          <tfoot>
+            <tr>
+              <td>TOTAL (${escapeHtml(rows.length)})</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.cashCollected))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.onlineCollected))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.cashExpense))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.onlineExpense))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.cashTransferNet))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.totalIncome + totals.totalExpense))}</td>
+              <td style="text-align:right;">${escapeHtml(formatINR(totals.cashInHand))}</td>
+              <td style="text-align:center;">${escapeHtml(totals.paidCount)}</td>
+            </tr>
+          </tfoot>
         </table>
         ${detailsHtml}
         <div class="footer">
-          <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+          <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
           <span>Kokan Vaibhav Digital Society</span>
         </div>
       </body>
@@ -201,8 +269,8 @@ export default function UserCashCustodyReport({
   const [search, setSearch] = useState('');
   const [onlyWithBalance, setOnlyWithBalance] = useState(false);
   const [selectedUserKey, setSelectedUserKey] = useState(null);
-  const [modeTab, setModeTab] = useState('ALL'); // ALL | CASH | ONLINE
-  const [typeChip, setTypeChip] = useState('ALL'); // ALL | Income | Expense | Transfer
+  const [modeTab, setModeTab] = useState('ALL');
+  const [typeChip, setTypeChip] = useState('ALL');
   const [detailSearch, setDetailSearch] = useState('');
   const [includeDetailsInPdf, setIncludeDetailsInPdf] = useState(true);
 
@@ -211,9 +279,7 @@ export default function UserCashCustodyReport({
 
   const resolveDisplayName = (row) => {
     const emailKey = normalizeKey(row?.created_by || row?.collected_by || row?.updated_by);
-    if (emailKey && profilesByEmail[emailKey]) {
-      return profilesByEmail[emailKey];
-    }
+    if (emailKey && profilesByEmail[emailKey]) return profilesByEmail[emailKey];
     if (row?.created_by_id && profilesById[String(row.created_by_id)]) {
       return profilesById[String(row.created_by_id)];
     }
@@ -229,8 +295,8 @@ export default function UserCashCustodyReport({
       const rowYear = getColumnYear(r, 'year');
       const rowPayYear = getColumnYear(r, 'payment_year');
 
-      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter)) return;
-      if (paymentYearFilter !== 'ALL' && rowPayYear !== String(paymentYearFilter)) return;
+      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter).trim()) return;
+      if (paymentYearFilter !== 'ALL' && rowPayYear !== String(paymentYearFilter).trim()) return;
       if (statusFilter !== 'ALL' && r?.status !== statusFilter) return;
 
       const userLabel = resolveDisplayName(r);
@@ -289,14 +355,23 @@ export default function UserCashCustodyReport({
     const q = search.trim().toLowerCase();
 
     return Array.from(map.values())
-      .map((r) => ({
-        ...r,
-        transactions: r.transactions.sort((a, b) =>
-          String(b?.date || '').localeCompare(String(a?.date || ''))
-        ),
-        cashInHand: r.cashCollected - r.cashExpense + r.cashTransferNet,
-        totalSelfExpense: r.cashExpense + r.onlineExpense,
-      }))
+      .map((r) => {
+        const totalIncome = r.cashCollected + r.onlineCollected;
+        const totalExpense = r.cashExpense + r.onlineExpense;
+        return {
+          ...r,
+          transactions: r.transactions.sort((a, b) => {
+            const dCmp = String(b?.date || '').localeCompare(String(a?.date || ''));
+            if (dCmp !== 0) return dCmp;
+            return String(b?.id || '').localeCompare(String(a?.id || ''));
+          }),
+          totalIncome,
+          totalExpense,
+          grossTotal: totalIncome + totalExpense,
+          cashInHand: r.cashCollected - r.cashExpense + r.cashTransferNet,
+          totalSelfExpense: totalExpense,
+        };
+      })
       .filter((r) => {
         if (q && !r.user.toLowerCase().includes(q)) return false;
         if (onlyWithBalance && r.cashInHand === 0) return false;
@@ -322,7 +397,7 @@ export default function UserCashCustodyReport({
         if (typeChip !== 'Transfer' && (txIsTransfer || tx?.type !== typeChip)) return false;
       }
 
-      if (modeTab === 'CASH' && !isCashMode(tx?.mode) && !txIsTransfer) return false;
+      if (modeTab === 'CASH' && !isCashMode(tx?.mode)) return false;
       if (modeTab === 'ONLINE' && (isCashMode(tx?.mode) || txIsTransfer)) return false;
 
       if (!q) return true;
@@ -343,17 +418,27 @@ export default function UserCashCustodyReport({
     return custodyRows.reduce(
       (acc, r) => ({
         cashCollected: acc.cashCollected + r.cashCollected,
+        onlineCollected: acc.onlineCollected + r.onlineCollected,
         cashExpense: acc.cashExpense + r.cashExpense,
         onlineExpense: acc.onlineExpense + r.onlineExpense,
         cashTransferNet: acc.cashTransferNet + r.cashTransferNet,
+        totalIncome: acc.totalIncome + r.totalIncome,
+        totalExpense: acc.totalExpense + r.totalExpense,
+        grossTotal: acc.grossTotal + r.grossTotal,
         cashInHand: acc.cashInHand + r.cashInHand,
+        paidCount: acc.paidCount + r.paidCount,
       }),
       {
         cashCollected: 0,
+        onlineCollected: 0,
         cashExpense: 0,
         onlineExpense: 0,
         cashTransferNet: 0,
+        totalIncome: 0,
+        totalExpense: 0,
+        grossTotal: 0,
         cashInHand: 0,
+        paidCount: 0,
       }
     );
   }, [custodyRows]);
@@ -367,10 +452,12 @@ export default function UserCashCustodyReport({
       User: r.user,
       Cash_Collected: r.cashCollected,
       Online_Collected: r.onlineCollected,
+      Total_Income: r.totalIncome,
       Cash_Expense: r.cashExpense,
       Online_Expense: r.onlineExpense,
+      Total_Expense: r.totalExpense,
       Transfer_Cash_Delta: r.cashTransferNet,
-      Total_Self_Expense: r.totalSelfExpense,
+      Total_Income_Plus_Expense: r.grossTotal,
       Cash_In_Hand: r.cashInHand,
       Paid_Entries: r.paidCount,
       Transfer_Entries: r.transferCount,
@@ -409,13 +496,39 @@ export default function UserCashCustodyReport({
   };
 
   const openPrintWindow = (rowsToPrint, includeDetails, customTitle) => {
-    const win = window.open('', '_blank', 'width=980,height=740');
+    const win = window.open('', '_blank', 'width=1080,height=740');
     if (!win) return;
     const stamp = formatReportTimestamp();
+    const localTotals = rowsToPrint.reduce(
+      (acc, r) => ({
+        cashCollected: acc.cashCollected + r.cashCollected,
+        onlineCollected: acc.onlineCollected + r.onlineCollected,
+        cashExpense: acc.cashExpense + r.cashExpense,
+        onlineExpense: acc.onlineExpense + r.onlineExpense,
+        cashTransferNet: acc.cashTransferNet + r.cashTransferNet,
+        totalIncome: acc.totalIncome + r.totalIncome,
+        totalExpense: acc.totalExpense + r.totalExpense,
+        cashInHand: acc.cashInHand + r.cashInHand,
+        paidCount: acc.paidCount + r.paidCount,
+      }),
+      {
+        cashCollected: 0,
+        onlineCollected: 0,
+        cashExpense: 0,
+        onlineExpense: 0,
+        cashTransferNet: 0,
+        totalIncome: 0,
+        totalExpense: 0,
+        cashInHand: 0,
+        paidCount: 0,
+      }
+    );
+
     const html = buildPrintDocumentHtml({
       title: customTitle || 'कोकण वैभव चाळ कमिटी — User Cash Custody & Expense',
       subtitle: `Year: ${yearFilter} • Pay Yr: ${paymentYearFilter} • Status: ${statusFilter}`,
       rows: rowsToPrint,
+      totals: localTotals,
       includeDetails,
       stamp,
       actorName,
@@ -443,7 +556,7 @@ export default function UserCashCustodyReport({
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
-                ? 'कोणाकडे किती रोख रक्कम शिल्लक आहे (Year / Payment Year कॉलमनुसार)'
+                ? 'All Users एकत्रित Tally व वैयक्तिक Cash in Hand'
                 : 'Click any user row to view Income, Expense & Transfer transactions'}
             </p>
           </div>
@@ -502,14 +615,23 @@ export default function UserCashCustodyReport({
         </label>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+      {/* KPI Strip (All Users Tally) */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
         <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3">
           <div className="text-[10px] font-extrabold text-emerald-800 uppercase">
-            {isMarathi ? 'एकूण Cash जमा' : 'Cash Collected'}
+            {isMarathi ? 'Cash जमा' : 'Cash Collected'}
           </div>
           <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
             {fmtAmt(totals.cashCollected)}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3">
+          <div className="text-[10px] font-extrabold text-sky-800 uppercase">
+            {isMarathi ? 'Online जमा' : 'Online Collected'}
+          </div>
+          <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
+            {fmtAmt(totals.onlineCollected)}
           </div>
         </div>
 
@@ -531,16 +653,16 @@ export default function UserCashCustodyReport({
           </div>
         </div>
 
-        <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3">
-          <div className="text-[10px] font-extrabold text-sky-800 uppercase">
-            {isMarathi ? 'Transfer Delta' : 'Transfer Delta'}
+        <div className="rounded-2xl bg-indigo-50 border border-indigo-200 p-3">
+          <div className="text-[10px] font-extrabold text-indigo-800 uppercase">
+            {isMarathi ? 'एकूण (जमा+खर्च)' : 'Total (Inc+Exp)'}
           </div>
           <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
-            {fmtAmt(totals.cashTransferNet)}
+            {fmtAmt(totals.grossTotal)}
           </div>
         </div>
 
-        <div className="col-span-2 lg:col-span-1 rounded-2xl bg-amber-50 border border-amber-200 p-3">
+        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3">
           <div className="text-[10px] font-extrabold text-amber-800 uppercase">
             {isMarathi ? 'हातात शिल्लक Cash' : 'Total Cash in Hand'}
           </div>
@@ -555,21 +677,22 @@ export default function UserCashCustodyReport({
         <table className="w-full text-left border-collapse">
           <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
             <tr>
-              <th className="px-3.5 py-2.5">{isMarathi ? 'यूजर / सभासद' : 'User / Member'}</th>
-              <th className="px-3.5 py-2.5 text-right">Cash Col</th>
-              <th className="px-3.5 py-2.5 text-right">Online Col</th>
-              <th className="px-3.5 py-2.5 text-right">Cash Exp</th>
-              <th className="px-3.5 py-2.5 text-right">Online Exp</th>
-              <th className="px-3.5 py-2.5 text-right">Transfer</th>
-              <th className="px-3.5 py-2.5 text-right">Cash in Hand</th>
-              <th className="px-3.5 py-2.5 text-center">Pending / Req</th>
-              <th className="px-3.5 py-2.5 text-center">Tx</th>
+              <th className="px-3 py-2.5">{isMarathi ? 'यूजर / सभासद' : 'User / Member'}</th>
+              <th className="px-3 py-2.5 text-right">Cash Col</th>
+              <th className="px-3 py-2.5 text-right">Online Col</th>
+              <th className="px-3 py-2.5 text-right">Cash Exp</th>
+              <th className="px-3 py-2.5 text-right">Online Exp</th>
+              <th className="px-3 py-2.5 text-right">Transfer</th>
+              <th className="px-3 py-2.5 text-right">Total</th>
+              <th className="px-3 py-2.5 text-right">Cash in Hand</th>
+              <th className="px-3 py-2.5 text-center">Pending / Req</th>
+              <th className="px-3 py-2.5 text-center">Tx</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {custodyRows.length === 0 ? (
               <tr>
-                <td colSpan={9} className="p-6 text-center text-slate-400">
+                <td colSpan={10} className="p-6 text-center text-slate-400">
                   {isMarathi ? 'कोणताही यूजर डेटा नाही.' : 'No custody records found.'}
                 </td>
               </tr>
@@ -585,33 +708,36 @@ export default function UserCashCustodyReport({
                   }}
                   className="hover:bg-indigo-50/50 cursor-pointer transition"
                 >
-                  <td className="px-3.5 py-2.5 font-extrabold text-slate-900">{r.user}</td>
-                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
+                  <td className="px-3 py-2.5 font-extrabold text-slate-900">{r.user}</td>
+                  <td className="px-3 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
                     {fmtAmt(r.cashCollected)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-sky-700 font-semibold tabular-nums">
+                  <td className="px-3 py-2.5 text-right text-sky-700 font-semibold tabular-nums">
                     {fmtAmt(r.onlineCollected)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-rose-700 font-bold tabular-nums">
+                  <td className="px-3 py-2.5 text-right text-rose-700 font-bold tabular-nums">
                     {fmtAmt(r.cashExpense)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-slate-700 font-semibold tabular-nums">
+                  <td className="px-3 py-2.5 text-right text-slate-700 font-semibold tabular-nums">
                     {fmtAmt(r.onlineExpense)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-sky-700 font-semibold tabular-nums">
+                  <td className="px-3 py-2.5 text-right text-sky-700 font-semibold tabular-nums">
                     {fmtAmt(r.cashTransferNet)}
                   </td>
+                  <td className="px-3 py-2.5 text-right text-indigo-700 font-extrabold tabular-nums">
+                    {fmtAmt(r.grossTotal)}
+                  </td>
                   <td
-                    className={`px-3.5 py-2.5 text-right font-black tabular-nums ${
+                    className={`px-3 py-2.5 text-right font-black tabular-nums ${
                       r.cashInHand >= 0 ? 'text-amber-700' : 'text-rose-700'
                     }`}
                   >
                     {fmtAmt(r.cashInHand)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-center text-slate-500 tabular-nums">
+                  <td className="px-3 py-2.5 text-center text-slate-500 tabular-nums">
                     {fmtNum(r.pendingCount)} / {fmtNum(r.requestedCount)}
                   </td>
-                  <td className="px-3.5 py-2.5 text-center">
+                  <td className="px-3 py-2.5 text-center">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-bold">
                       <Eye className="w-3 h-3" />
                       {fmtNum(r.transactions.length)}
@@ -621,6 +747,24 @@ export default function UserCashCustodyReport({
               ))
             )}
           </tbody>
+          {custodyRows.length > 0 && (
+            <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900 tabular-nums">
+              <tr>
+                <td className="px-3 py-2.5">
+                  {isMarathi ? `एकूण (${fmtNum(custodyRows.length)})` : `TOTAL (${custodyRows.length})`}
+                </td>
+                <td className="px-3 py-2.5 text-right text-emerald-800">{fmtAmt(totals.cashCollected)}</td>
+                <td className="px-3 py-2.5 text-right text-sky-800">{fmtAmt(totals.onlineCollected)}</td>
+                <td className="px-3 py-2.5 text-right text-rose-800">{fmtAmt(totals.cashExpense)}</td>
+                <td className="px-3 py-2.5 text-right text-slate-800">{fmtAmt(totals.onlineExpense)}</td>
+                <td className="px-3 py-2.5 text-right text-sky-800">{fmtAmt(totals.cashTransferNet)}</td>
+                <td className="px-3 py-2.5 text-right text-indigo-900">{fmtAmt(totals.grossTotal)}</td>
+                <td className="px-3 py-2.5 text-right text-amber-900">{fmtAmt(totals.cashInHand)}</td>
+                <td className="px-3 py-2.5 text-center">-</td>
+                <td className="px-3 py-2.5 text-center">{fmtNum(totals.paidCount)}</td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
@@ -652,7 +796,7 @@ export default function UserCashCustodyReport({
               <div>Cash Col: <strong>{fmtAmt(r.cashCollected)}</strong></div>
               <div>Online Col: <strong>{fmtAmt(r.onlineCollected)}</strong></div>
               <div>Cash Exp: <strong>{fmtAmt(r.cashExpense)}</strong></div>
-              <div>Transfer: <strong>{fmtAmt(r.cashTransferNet)}</strong></div>
+              <div>Total: <strong>{fmtAmt(r.grossTotal)}</strong></div>
             </div>
           </button>
         ))}
@@ -666,8 +810,8 @@ export default function UserCashCustodyReport({
               <div>
                 <h3 className="text-sm font-extrabold">{selectedUserRow.user}</h3>
                 <p className="text-[11px] text-slate-300">
-                  Cash in Hand: {fmtAmt(selectedUserRow.cashInHand)} • Transfer:{' '}
-                  {fmtAmt(selectedUserRow.cashTransferNet)} • Paid Tx:{' '}
+                  Cash in Hand: {fmtAmt(selectedUserRow.cashInHand)} • Total:{' '}
+                  {fmtAmt(selectedUserRow.grossTotal)} • Paid Tx:{' '}
                   {fmtNum(selectedUserRow.paidCount)}
                 </p>
               </div>
@@ -825,7 +969,10 @@ export default function UserCashCustodyReport({
                             {tx.category || '-'}
                             {tx.flat_no ? ` • Flat ${fmtNum(tx.flat_no)}` : ''}
                           </td>
-                          <td className="py-1.5 px-2">{tx.mode || '-'}</td>
+                          <td className="py-1.5 px-2">
+                            {tx.mode || '-'}
+                            {txIsTransfer ? ` (${getTransferBadge(tx.mode)})` : ''}
+                          </td>
                           <td className="py-1.5 px-2">{tx.status || '-'}</td>
                           <td
                             className={`py-1.5 px-2 text-right font-extrabold tabular-nums ${
@@ -851,4 +998,3 @@ export default function UserCashCustodyReport({
     </div>
   );
 }
-

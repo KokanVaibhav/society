@@ -1,10 +1,19 @@
 // src/components/cashbook/CashbookPrintReport.jsx
 import React from 'react';
 import { formatCategoryLabel, formatShortDate, toMarathiDigits } from '../../utils/formatters';
-import { isCashMode, isOnlineMode } from '../../utils/accountsHelpers';
+import {
+  isBankToBankMode,
+  isBankToCashMode,
+  isBankToInvestmentMode,
+  isCashMode,
+  isCashToBankMode,
+  isInvestmentToBankMode,
+  isOnlineMode,
+} from '../../utils/accountsHelpers';
 
 const BORDER_DARK = '1.5px solid #1f2937';
 const BORDER_LIGHT = '1px solid #cbd5e1';
+const ROW_HEIGHT = '30px';
 
 function classifyRowMode(modeVal) {
   const m = String(modeVal ?? '').trim().toLowerCase();
@@ -15,6 +24,51 @@ function classifyRowMode(modeVal) {
       bg: '#fff3cd',
       color: '#664d03',
       border: '#ffc107',
+    };
+  }
+  if (isBankToInvestmentMode(m)) {
+    return {
+      key: 'transfer_b2i',
+      label: 'B→I',
+      bg: '#ede9fe',
+      color: '#5b21b6',
+      border: '#7c3aed',
+    };
+  }
+  if (isInvestmentToBankMode(m)) {
+    return {
+      key: 'transfer_i2b',
+      label: 'I→B',
+      bg: '#ede9fe',
+      color: '#5b21b6',
+      border: '#7c3aed',
+    };
+  }
+  if (isBankToBankMode(m)) {
+    return {
+      key: 'transfer_b2b',
+      label: 'B→B',
+      bg: '#e0f2fe',
+      color: '#0369a1',
+      border: '#0284c7',
+    };
+  }
+  if (isCashToBankMode(m)) {
+    return {
+      key: 'transfer_c2b',
+      label: 'C→B',
+      bg: '#e0f2fe',
+      color: '#0369a1',
+      border: '#0284c7',
+    };
+  }
+  if (isBankToCashMode(m)) {
+    return {
+      key: 'transfer_b2c',
+      label: 'B→C',
+      bg: '#e0f2fe',
+      color: '#0369a1',
+      border: '#0284c7',
     };
   }
   if (isCashMode(m) || m.startsWith('cash') || m.includes('रोख')) {
@@ -46,7 +100,7 @@ function sumGroupModes(rows = []) {
     const info = classifyRowMode(d.mode);
     if (info.key === 'cash') cash += amt;
     else if (info.key === 'cash_bl') cashBl += amt;
-    else online += amt;
+    else if (info.key === 'online' || info.key === 'other') online += amt;
   });
 
   return { cash, cashBl, online, total: cash + cashBl + online };
@@ -57,27 +111,67 @@ export default function CashbookPrintReport({
   selectedYear,
   eventLabel,
   ledger,
+  investmentSummary,
   includeDetails = true,
   isMarathi,
 }) {
+  const useMarathiLabels = isMarathi !== false;
+
   const fmtAmt = (n) => {
     const str = (Number(n) || 0).toLocaleString('en-IN');
-    return isMarathi ? toMarathiDigits(str) : str;
+    return useMarathiLabels ? toMarathiDigits(str) : str;
   };
 
   const fmtPlain = (v) => {
     const clean = String(v ?? '').replace(/,/g, '');
-    return isMarathi ? toMarathiDigits(clean) : clean;
+    return useMarathiLabels ? toMarathiDigits(clean) : clean;
   };
 
-  const catLabel = (cat) => formatCategoryLabel(cat, { marathi: isMarathi });
+  const catLabel = (cat) => formatCategoryLabel(cat, { marathi: useMarathiLabels });
 
   const allInStats = sumGroupModes(ledger.receipts);
   const allOutStats = sumGroupModes(ledger.payments);
 
-  const cashBal = allInStats.cash - allOutStats.cash;
+  const hasSplitOpening =
+    ledger.effectiveCashOpening !== undefined || ledger.effectiveOnlineOpening !== undefined;
+  const openCash = Number(ledger.effectiveCashOpening ?? 0) || 0;
+  const openBank = Number(ledger.effectiveOnlineOpening ?? 0) || 0;
+
+  const cashTransferDelta = Number(ledger.cashTransferDelta ?? 0) || 0;
+  const onlineTransferDelta = Number(ledger.onlineTransferDelta ?? 0) || 0;
+
+  const cashBal =
+    ledger.cashClosingBalance !== undefined
+      ? Number(ledger.cashClosingBalance) || 0
+      : openCash + allInStats.cash - allOutStats.cash + cashTransferDelta;
   const cashBlBal = allInStats.cashBl - allOutStats.cashBl;
-  const bankBal = allInStats.online - allOutStats.online;
+  const bankBal =
+    ledger.onlineClosingBalance !== undefined
+      ? Number(ledger.onlineClosingBalance) || 0
+      : openBank + allInStats.online - allOutStats.online + onlineTransferDelta;
+
+  const invOpening =
+    Number(investmentSummary?.opening ?? ledger.openingInvestmentBalance ?? 0) || 0;
+  const invClosing = Number(investmentSummary?.closing ?? 0) || 0;
+  const invCount = Number(investmentSummary?.count ?? 0) || 0;
+  const grandTotal =
+    Number(investmentSummary?.grandTotal ?? cashBal + bankBal + invClosing) || 0;
+
+  const transferRows = Array.isArray(ledger.transfers) ? ledger.transfers : [];
+  const transferTotal = Number(ledger.transferTotal ?? 0) || 0;
+  const c2bTotal = Number(ledger.transferCashToBank ?? 0) || 0;
+  const b2cTotal = Number(ledger.transferBankToCash ?? 0) || 0;
+  const b2bTotal = Number(ledger.transferBankToBank ?? 0) || 0;
+
+  let b2iTotal = 0;
+  let i2bTotal = 0;
+  transferRows.forEach((r) => {
+    const amt = Number(String(r?.amount ?? 0).replace(/,/g, '')) || 0;
+    const toAcc = String(r?.to_account || '').trim().toUpperCase();
+    const fromAcc = String(r?.from_account || '').trim().toUpperCase();
+    if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') b2iTotal += amt;
+    else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') i2bTotal += amt;
+  });
 
   const formatModeLine = (st) =>
     `रोख: ${fmtAmt(st.cash)} | Cash BL: ${fmtAmt(st.cashBl)} | बँक/ऑनलाइन: ${fmtAmt(st.online)}`;
@@ -87,6 +181,10 @@ export default function CashbookPrintReport({
     ledger.expenseGroups.length,
     1
   );
+
+  const totalIn = Number(ledger.totalIn) || 0;
+  const totalOut = Number(ledger.totalOut) || 0;
+  const netDiff = totalIn - totalOut;
 
   const orderedDetailGroups = [...ledger.incomeGroups, ...ledger.expenseGroups];
 
@@ -128,7 +226,7 @@ export default function CashbookPrintReport({
           </div>
         </div>
 
-        {/* Opening Balance Bar */}
+        {/* Opening Balance Bar (Cash + Bank) */}
         <div
           style={{
             display: 'flex',
@@ -143,7 +241,21 @@ export default function CashbookPrintReport({
             fontSize: '12px',
           }}
         >
-          <span>मागील शिल्लक (Opening Balance):</span>
+          <div>
+            <span>मागील शिल्लक (Opening Cash + Bank):</span>
+            {hasSplitOpening && (
+              <span
+                style={{
+                  marginLeft: '8px',
+                  fontSize: '10px',
+                  fontWeight: 600,
+                  color: '#4b5563',
+                }}
+              >
+                (रोख: {fmtAmt(openCash)} • बँक: {fmtAmt(openBank)})
+              </span>
+            )}
+          </div>
           <span style={{ fontVariantNumeric: 'tabular-nums' }}>
             रु. {fmtAmt(ledger.effectiveOpening || 0)}
           </span>
@@ -173,10 +285,11 @@ export default function CashbookPrintReport({
                     borderCollapse: 'collapse',
                     border: BORDER_DARK,
                     fontSize: '11.5px',
+                    tableLayout: 'fixed',
                   }}
                 >
                   <thead>
-                    <tr style={{ backgroundColor: '#198754', color: '#ffffff' }}>
+                    <tr style={{ backgroundColor: '#198754', color: '#ffffff', height: ROW_HEIGHT }}>
                       <th
                         style={{
                           textAlign: 'left',
@@ -204,40 +317,47 @@ export default function CashbookPrintReport({
                     {Array.from({ length: maxSummaryRows }).map((_, idx) => {
                       const inc = ledger.incomeGroups[idx];
                       return (
-                        <tr key={idx}>
+                        <tr key={idx} style={{ height: ROW_HEIGHT }}>
                           <td
                             style={{
-                              padding: '6px 8px',
+                              padding: '5px 8px',
                               border: BORDER_LIGHT,
                               fontWeight: 600,
                               color: '#1f2937',
+                              verticalAlign: 'middle',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
                             }}
                           >
-                            {inc ? catLabel(inc.category) : ''}
+                            {inc ? catLabel(inc.category) : '\u00A0'}
                           </td>
                           <td
                             style={{
-                              padding: '6px 8px',
+                              padding: '5px 8px',
                               border: BORDER_LIGHT,
                               textAlign: 'right',
                               fontWeight: 700,
                               fontVariantNumeric: 'tabular-nums',
                               color: '#111827',
+                              verticalAlign: 'middle',
+                              whiteSpace: 'nowrap',
                             }}
                           >
-                            {inc ? fmtAmt(inc.total) : ''}
+                            {inc ? fmtAmt(inc.total) : '\u00A0'}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                   <tfoot>
-                    <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 800 }}>
+                    <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 800, height: '34px' }}>
                       <td
                         style={{
                           padding: '6px 8px',
                           border: BORDER_DARK,
                           textAlign: 'right',
+                          verticalAlign: 'middle',
                         }}
                       >
                         एकूण जमा (अ):
@@ -249,9 +369,11 @@ export default function CashbookPrintReport({
                           textAlign: 'right',
                           fontVariantNumeric: 'tabular-nums',
                           color: '#198754',
+                          verticalAlign: 'middle',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        {fmtAmt(ledger.totalIn || 0)}
+                        {fmtAmt(totalIn)}
                       </td>
                     </tr>
                   </tfoot>
@@ -271,10 +393,11 @@ export default function CashbookPrintReport({
                     borderCollapse: 'collapse',
                     border: BORDER_DARK,
                     fontSize: '11.5px',
+                    tableLayout: 'fixed',
                   }}
                 >
                   <thead>
-                    <tr style={{ backgroundColor: '#dc3545', color: '#ffffff' }}>
+                    <tr style={{ backgroundColor: '#dc3545', color: '#ffffff', height: ROW_HEIGHT }}>
                       <th
                         style={{
                           textAlign: 'left',
@@ -302,40 +425,47 @@ export default function CashbookPrintReport({
                     {Array.from({ length: maxSummaryRows }).map((_, idx) => {
                       const exp = ledger.expenseGroups[idx];
                       return (
-                        <tr key={idx}>
+                        <tr key={idx} style={{ height: ROW_HEIGHT }}>
                           <td
                             style={{
-                              padding: '6px 8px',
+                              padding: '5px 8px',
                               border: BORDER_LIGHT,
                               fontWeight: 600,
                               color: '#1f2937',
+                              verticalAlign: 'middle',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
                             }}
                           >
-                            {exp ? catLabel(exp.category) : ''}
+                            {exp ? catLabel(exp.category) : '\u00A0'}
                           </td>
                           <td
                             style={{
-                              padding: '6px 8px',
+                              padding: '5px 8px',
                               border: BORDER_LIGHT,
                               textAlign: 'right',
                               fontWeight: 700,
                               fontVariantNumeric: 'tabular-nums',
                               color: '#111827',
+                              verticalAlign: 'middle',
+                              whiteSpace: 'nowrap',
                             }}
                           >
-                            {exp ? fmtAmt(exp.total) : ''}
+                            {exp ? fmtAmt(exp.total) : '\u00A0'}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                   <tfoot>
-                    <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 800 }}>
+                    <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 800, height: '34px' }}>
                       <td
                         style={{
                           padding: '6px 8px',
                           border: BORDER_DARK,
                           textAlign: 'right',
+                          verticalAlign: 'middle',
                         }}
                       >
                         एकूण खर्च (ब):
@@ -347,9 +477,11 @@ export default function CashbookPrintReport({
                           textAlign: 'right',
                           fontVariantNumeric: 'tabular-nums',
                           color: '#dc3545',
+                          verticalAlign: 'middle',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        {fmtAmt(ledger.totalOut || 0)}
+                        {fmtAmt(totalOut)}
                       </td>
                     </tr>
                   </tfoot>
@@ -359,7 +491,7 @@ export default function CashbookPrintReport({
           </tbody>
         </table>
 
-        {/* Cash / Cash BL / Bank Breakdown */}
+        {/* Cash / Cash BL / Bank Breakdown (with Transfer Delta) */}
         <table
           style={{
             width: '100%',
@@ -374,42 +506,24 @@ export default function CashbookPrintReport({
               <th style={{ textAlign: 'left', padding: '6px 8px', border: BORDER_DARK }}>
                 माध्यम / विभाग
               </th>
-              <th
-                style={{
-                  textAlign: 'right',
-                  padding: '6px 8px',
-                  border: BORDER_DARK,
-                  width: '110px',
-                }}
-              >
+              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '95px' }}>
                 जमा (In)
               </th>
-              <th
-                style={{
-                  textAlign: 'right',
-                  padding: '6px 8px',
-                  border: BORDER_DARK,
-                  width: '110px',
-                }}
-              >
+              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '95px' }}>
                 खर्च (Out)
               </th>
-              <th
-                style={{
-                  textAlign: 'right',
-                  padding: '6px 8px',
-                  border: BORDER_DARK,
-                  width: '115px',
-                }}
-              >
-                शिल्लक (Balance)
+              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '105px' }}>
+                ट्रान्सफर (±)
+              </th>
+              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '115px' }}>
+                अंतिम शिल्लक
               </th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td style={{ padding: '6px 8px', border: BORDER_LIGHT, fontWeight: 700 }}>
-                रोख (Cash)
+                रोख (Cash in Hand)
               </td>
               <td
                 style={{
@@ -434,6 +548,18 @@ export default function CashbookPrintReport({
                 }}
               >
                 {fmtAmt(allOutStats.cash)}
+              </td>
+              <td
+                style={{
+                  padding: '6px 8px',
+                  border: BORDER_LIGHT,
+                  textAlign: 'right',
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: '#0369a1',
+                }}
+              >
+                {cashTransferDelta >= 0 ? `+${fmtAmt(cashTransferDelta)}` : fmtAmt(cashTransferDelta)}
               </td>
               <td
                 style={{
@@ -485,6 +611,18 @@ export default function CashbookPrintReport({
                   textAlign: 'right',
                   fontWeight: 700,
                   fontVariantNumeric: 'tabular-nums',
+                  color: '#64748b',
+                }}
+              >
+                —
+              </td>
+              <td
+                style={{
+                  padding: '6px 8px',
+                  border: BORDER_LIGHT,
+                  textAlign: 'right',
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 {fmtAmt(cashBlBal)}
@@ -492,7 +630,7 @@ export default function CashbookPrintReport({
             </tr>
             <tr>
               <td style={{ padding: '6px 8px', border: BORDER_LIGHT, fontWeight: 700 }}>
-                बँक / ऑनलाइन (Bank)
+                बँक / ऑनलाइन (Cash in Bank)
               </td>
               <td
                 style={{
@@ -525,6 +663,18 @@ export default function CashbookPrintReport({
                   textAlign: 'right',
                   fontWeight: 700,
                   fontVariantNumeric: 'tabular-nums',
+                  color: '#0369a1',
+                }}
+              >
+                {onlineTransferDelta >= 0 ? `+${fmtAmt(onlineTransferDelta)}` : fmtAmt(onlineTransferDelta)}
+              </td>
+              <td
+                style={{
+                  padding: '6px 8px',
+                  border: BORDER_LIGHT,
+                  textAlign: 'right',
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 {fmtAmt(bankBal)}
@@ -533,7 +683,35 @@ export default function CashbookPrintReport({
           </tbody>
         </table>
 
-        {/* Net Difference & Closing Balance */}
+        {/* Transfers / Contra Summary Box */}
+        {transferRows.length > 0 && (
+          <div
+            style={{
+              marginTop: '10px',
+              backgroundColor: '#f0f9ff',
+              border: '1px solid #7dd3fc',
+              padding: '7px 10px',
+              fontSize: '10.5px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+              fontWeight: 700,
+              color: '#0c4a6e',
+            }}
+          >
+            <div>
+              ट्रान्सफर / कॉन्ट्रा ({fmtPlain(transferRows.length)} नोंदी — जमा/खर्चात मोजलेले नाही):{' '}
+              <span style={{ fontWeight: 600 }}>
+                C→B: {fmtAmt(c2bTotal)} | B→C: {fmtAmt(b2cTotal)} | B→B: {fmtAmt(b2bTotal)} | B→I:{' '}
+                {fmtAmt(b2iTotal)} | I→B: {fmtAmt(i2bTotal)}
+              </span>
+            </div>
+            <div style={{ fontVariantNumeric: 'tabular-nums' }}>रु. {fmtAmt(transferTotal)}</div>
+          </div>
+        )}
+
+        {/* Net Difference, Closing Balance (C+B), Investment & Total Balance */}
         <table
           style={{
             width: '100%',
@@ -545,7 +723,7 @@ export default function CashbookPrintReport({
         >
           <tbody>
             <tr style={{ backgroundColor: '#ffffff', fontWeight: 700 }}>
-              <td style={{ padding: '7px 10px', border: BORDER_DARK, width: '75%' }}>
+              <td style={{ padding: '7px 10px', border: BORDER_DARK, width: '72%' }}>
                 या वर्षाचा निव्वळ फरक (अ - ब):
               </td>
               <td
@@ -557,12 +735,57 @@ export default function CashbookPrintReport({
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                रु. {fmtAmt(ledger.netDiff || 0)}
+                <div>रु. {fmtAmt(netDiff)}</div>
+                <div
+                  style={{
+                    fontSize: '9.5px',
+                    fontWeight: 600,
+                    color: '#4b5563',
+                    marginTop: '1px',
+                  }}
+                >
+                  अ: {fmtAmt(totalIn)} − ब: {fmtAmt(totalOut)}
+                </div>
               </td>
             </tr>
             <tr style={{ backgroundColor: '#198754', color: '#ffffff', fontWeight: 900 }}>
-              <td style={{ padding: '9px 10px', border: BORDER_DARK, fontSize: '13.5px' }}>
-                अंतिम एकूण शिल्लक (Closing Balance):
+              <td style={{ padding: '8px 10px', border: BORDER_DARK, fontSize: '13px' }}>
+                अंतिम शिल्लक (Closing Cash + Bank):
+              </td>
+              <td
+                style={{
+                  padding: '8px 10px',
+                  border: BORDER_DARK,
+                  textAlign: 'right',
+                  fontSize: '14.5px',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                रु. {fmtAmt(ledger.closingBalance || 0)}
+              </td>
+            </tr>
+            <tr style={{ backgroundColor: '#f5f3ff', color: '#3b0764', fontWeight: 800 }}>
+              <td style={{ padding: '7px 10px', border: BORDER_DARK }}>
+                गुंतवणूक (Investment Closing — Active + In-Process
+                {invCount > 0 ? ` ${fmtPlain(invCount)}` : ''}):
+                <span style={{ marginLeft: '8px', fontSize: '10px', fontWeight: 600, color: '#6b21a8' }}>
+                  (Opening Inv: रु. {fmtAmt(invOpening)})
+                </span>
+              </td>
+              <td
+                style={{
+                  padding: '7px 10px',
+                  border: BORDER_DARK,
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                रु. {fmtAmt(invClosing)}
+              </td>
+            </tr>
+            <tr style={{ backgroundColor: '#0f172a', color: '#ffffff', fontWeight: 900 }}>
+              <td style={{ padding: '9px 10px', border: BORDER_DARK, fontSize: '13px' }}>
+                एकूण संपत्ती (Cash in Hand + Cash in Bank + Closing Investment):
               </td>
               <td
                 style={{
@@ -571,9 +794,10 @@ export default function CashbookPrintReport({
                   textAlign: 'right',
                   fontSize: '15px',
                   fontVariantNumeric: 'tabular-nums',
+                  color: '#6ee7b7',
                 }}
               >
-                रु. {fmtAmt(ledger.closingBalance || 0)}
+                रु. {fmtAmt(grandTotal)}
               </td>
             </tr>
           </tbody>
@@ -694,8 +918,8 @@ export default function CashbookPrintReport({
                         }}
                       >
                         {formatShortDate(d.date, {
-                          marathi: isMarathi,
-                          marathiDigits: isMarathi,
+                          marathi: useMarathiLabels,
+                          marathiDigits: useMarathiLabels,
                         })}
                       </td>
                       <td style={{ padding: '6px 8px', border: BORDER_LIGHT }}>
@@ -838,6 +1062,130 @@ export default function CashbookPrintReport({
             </div>
           );
         })}
+
+      {/* Transfer / Contra Detailed Section */}
+      {includeDetails && transferRows.length > 0 && (
+        <div className="page-break-before" style={{ marginTop: '18px' }}>
+          <h3
+            style={{
+              textAlign: 'center',
+              fontWeight: 800,
+              fontSize: '14px',
+              paddingBottom: '5px',
+              marginBottom: '10px',
+              borderBottom: '2px solid #0284c7',
+              color: '#0c4a6e',
+            }}
+          >
+            सविस्तर तपशील (Transfers / Contra)
+          </h3>
+
+          <table
+            style={{
+              width: '100%',
+              borderCollapse: 'collapse',
+              border: BORDER_DARK,
+              fontSize: '11px',
+            }}
+          >
+            <thead>
+              <tr style={{ backgroundColor: '#0284c7', color: '#ffffff' }}>
+                <th style={{ padding: '6px 8px', border: BORDER_DARK, width: '96px', fontWeight: 700 }}>
+                  तारीख
+                </th>
+                <th style={{ padding: '6px 8px', border: BORDER_DARK, fontWeight: 700 }}>
+                  तपशील / नोंद
+                </th>
+                <th style={{ padding: '6px 8px', border: BORDER_DARK, width: '100px', fontWeight: 700 }}>
+                  रक्कम
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {transferRows.map((d) => {
+                const mInfo = classifyRowMode(d.mode);
+                return (
+                  <tr key={d.id} style={{ verticalAlign: 'top' }}>
+                    <td
+                      style={{
+                        padding: '6px 8px',
+                        border: BORDER_LIGHT,
+                        textAlign: 'center',
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {formatShortDate(d.date, {
+                        marathi: useMarathiLabels,
+                        marathiDigits: useMarathiLabels,
+                      })}
+                    </td>
+                    <td style={{ padding: '6px 8px', border: BORDER_LIGHT }}>
+                      <div style={{ fontWeight: 700, fontSize: '11px', color: '#111827' }}>
+                        {catLabel(d.category || 'Transfer')}
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            padding: '1px 6px',
+                            marginLeft: '6px',
+                            borderRadius: '4px',
+                            fontSize: '9px',
+                            fontWeight: 700,
+                            backgroundColor: mInfo.bg,
+                            color: mInfo.color,
+                            border: `1px solid ${mInfo.border}`,
+                            verticalAlign: 'middle',
+                          }}
+                        >
+                          {mInfo.label}
+                        </span>
+                      </div>
+                      {d.description || d.note ? (
+                        <div style={{ fontSize: '9.5px', color: '#4b5563', marginTop: '2px' }}>
+                          {d.description ? `${d.description} ` : ''}
+                          {d.note || ''}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td
+                      style={{
+                        padding: '6px 8px',
+                        border: BORDER_LIGHT,
+                        textAlign: 'right',
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {fmtAmt(d.amount)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr style={{ backgroundColor: '#e0f2fe', fontWeight: 800, fontSize: '11.5px' }}>
+                <td colSpan={2} style={{ padding: '8px', border: BORDER_DARK, textAlign: 'right' }}>
+                  <div>
+                    एकूण ट्रान्सफर (C→B: {fmtAmt(c2bTotal)} | B→C: {fmtAmt(b2cTotal)} | B→B: {fmtAmt(b2bTotal)} | B→I: {fmtAmt(b2iTotal)} | I→B: {fmtAmt(i2bTotal)}):
+                  </div>
+                </td>
+                <td
+                  style={{
+                    padding: '8px',
+                    border: BORDER_DARK,
+                    textAlign: 'right',
+                    fontVariantNumeric: 'tabular-nums',
+                    verticalAlign: 'middle',
+                  }}
+                >
+                  रु. {fmtAmt(transferTotal)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

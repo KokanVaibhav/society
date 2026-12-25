@@ -25,6 +25,20 @@ function formatDateShortSafe(d) {
   }
 }
 
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function parseDateTimestamp(val) {
+  if (!val) return 0;
+  const t = new Date(val).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+
 export default function InvestmentsReport({
   investments = [],
   records = [],
@@ -123,10 +137,14 @@ export default function InvestmentsReport({
         return hay.includes(q);
       })
       .sort((a, b) => {
+        // 1) Active first, Closed at bottom
         if (a.closed !== b.closed) return a.closed ? 1 : -1;
-        const tA = a.startDate ? new Date(a.startDate).getTime() : 0;
-        const tB = b.startDate ? new Date(b.startDate).getTime() : 0;
-        return tB - tA;
+        // 2) Latest start_date first
+        const tA = parseDateTimestamp(a.startDate);
+        const tB = parseDateTimestamp(b.startDate);
+        if (tB !== tA) return tB - tA;
+        // 3) Deterministic tie-breaker
+        return String(b.id || b.invId || '').localeCompare(String(a.id || a.invId || ''));
       });
   }, [investments, investmentLedgerRows, statusFilter, search]);
 
@@ -180,14 +198,14 @@ export default function InvestmentsReport({
       .map(
         (r) => `
           <tr>
-            <td style="font-weight:700;">${r.title}</td>
-            <td>${r.bankName}</td>
-            <td>${r.holderName || '-'}</td>
-            <td>${r.startDate ? formatDateShortSafe(r.startDate) : '-'}</td>
-            <td>${r.maturityDate ? formatDateShortSafe(r.maturityDate) : '-'}</td>
-            <td style="text-align:center;">${r.statusRaw}</td>
-            <td style="text-align:right; font-weight:700;">${formatINR(r.principal)}</td>
-            <td style="text-align:right;">${formatINR(r.maturityAmt)}</td>
+            <td style="font-weight:700;">${escapeHtml(r.title)}</td>
+            <td>${escapeHtml(r.bankName)}</td>
+            <td>${escapeHtml(r.holderName || '-')}</td>
+            <td>${escapeHtml(r.startDate ? formatDateShortSafe(r.startDate) : '-')}</td>
+            <td>${escapeHtml(r.maturityDate ? formatDateShortSafe(r.maturityDate) : '-')}</td>
+            <td style="text-align:center;">${escapeHtml(r.statusRaw)}</td>
+            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.principal))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.maturityAmt))}</td>
           </tr>
         `
       )
@@ -204,18 +222,42 @@ export default function InvestmentsReport({
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
             .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
             table { width:100%; border-collapse:collapse; font-size:11px; }
             th, td { border:1px solid #cbd5e1; padding:6px; }
             th { background:#f1f5f9; text-align:left; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
             .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
           </style>
         </head>
         <body>
           <h2>कोकण वैभव चाळ कमिटी — Investments &amp; Maturity Report</h2>
-          <div class="sub">
-            Active Principal: ${formatINR(metrics.activePrincipal)} •
-            Ledger Investment Net: ${formatINR(ledgerInvestmentTotal)} •
-            Diff: ${formatINR(metrics.ledgerDiff)}
+          <div class="sub">Status Scope: ${escapeHtml(statusFilter)} • Rows: ${sortedRows.length}</div>
+          <div class="cards">
+            <div class="card">
+              <div class="card-lbl">Active Principal</div>
+              <div class="card-val">${escapeHtml(formatINR(metrics.activePrincipal))}</div>
+              <div class="card-sub">Count: ${metrics.activeCount}</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Expected Maturity</div>
+              <div class="card-val">${escapeHtml(formatINR(metrics.expectedMaturity))}</div>
+              <div class="card-sub">Active investments</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Ledger Investment Net</div>
+              <div class="card-val">${escapeHtml(formatINR(ledgerInvestmentTotal))}</div>
+              <div class="card-sub">Cashbook / Accounts</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Cross-Check Diff</div>
+              <div class="card-val">${escapeHtml(formatINR(metrics.ledgerDiff))}</div>
+              <div class="card-sub">Closed: ${metrics.closedCount}</div>
+            </div>
           </div>
           <table>
             <thead>
@@ -233,7 +275,7 @@ export default function InvestmentsReport({
             <tbody>${bodyRows}</tbody>
           </table>
           <div class="footer">
-            <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
         </body>

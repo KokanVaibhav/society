@@ -1,5 +1,14 @@
 // src/utils/cashbookHelpers.js
-import { isCashMode, isOnlineMode } from './accountsHelpers';
+import {
+  isBankToBankMode,
+  isBankToCashMode,
+  isBankToInvestmentMode,
+  isCashMode,
+  isCashToBankMode,
+  isInvestmentToBankMode,
+  isOnlineMode,
+  isTransferMode,
+} from './accountsHelpers';
 import { evaluateModuleTimeLock } from './accessControlHelpers';
 
 export const CASHBOOK_EVENTS = [
@@ -9,7 +18,7 @@ export const CASHBOOK_EVENTS = [
   { value: 'Jatra', mr: 'जागेवाला बाबा जत्रा', en: 'Jagewala Baba Jatra' },
 ];
 
-const PUJA_KEYS = ['puja', 'pujechi', 'pujeche','पूजा', 'पूजेची', 'sponsor', 'प्रायोजक'];
+const PUJA_KEYS = ['puja', 'pujechi', 'pujeche', 'पूजा', 'पूजेची', 'sponsor', 'प्रायोजक'];
 const HOLI_KEYS = ['holi', 'होळी'];
 const JATRA_KEYS = ['jatra', 'जत्रा', 'जागेवाला'];
 const NON_EVENT_CATEGORIES = ['noc', 'rent', 'lease', 'annual fee', 'maintenance'];
@@ -17,11 +26,33 @@ const NON_EVENT_CATEGORIES = ['noc', 'rent', 'lease', 'annual fee', 'maintenance
 export function isTransferEntry(row) {
   const t = String(row?.type || '').trim().toLowerCase();
   if (t === 'transfer' || t === 'contra') return true;
+  if (isTransferMode(row?.mode)) return true;
   const cat = String(row?.category || '').trim().toLowerCase();
   return (
     cat.includes('contra') ||
     cat.includes('cash deposit to bank') ||
-    cat.includes('bank transfer')
+    cat.includes('bank withdrawal to cash') ||
+    cat.includes('bank to bank') ||
+    cat.includes('bank transfer') ||
+    cat.includes('bank to investment') ||
+    cat.includes('investment to bank')
+  );
+}
+
+/**
+ * Identifies Cash BL / backlog settlement transfers so they do not
+ * double-deduct from Cash in Hand closing balance.
+ */
+export function isCashBacklogSettlementTransfer(row) {
+  const mode = String(row?.mode || '').trim().toLowerCase();
+  const hay = `${mode} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''} ${row?.invoice_no || ''}`.toLowerCase();
+  return (
+    mode === 'cash bl' ||
+    mode === 'cash_bl' ||
+    hay.includes('cash bl') ||
+    hay.includes('cash_bl') ||
+    hay.includes('back log') ||
+    hay.includes('backlog')
   );
 }
 
@@ -29,15 +60,45 @@ export function isTransferEntry(row) {
  * Determines transfer direction for a single Transfer row:
  * - 'CASH_TO_ONLINE': deducts from Cash, adds to Bank/Online/UPI
  * - 'ONLINE_TO_CASH': deducts from Bank/Online/UPI, adds to Cash
+ * - 'BANK_TO_BANK': internal bank move (0 Cash/Online delta)
+ * - 'BANK_TO_INVESTMENT': Bank/Post -> FD/Investment (0 Cash/Bank liquid delta)
+ * - 'INVESTMENT_TO_BANK': FD/Investment -> Bank/Post (0 Cash/Bank liquid delta)
  */
-function getTransferDirection(row) {
-  const mode = String(row?.mode || '').trim().toLowerCase();
-  const hay = `${mode} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
+export function getTransferDirection(row) {
+  const mode = String(row?.mode || '').trim();
+  const modeLower = mode.toLowerCase();
+  const fromAcc = String(row?.from_account || '').trim().toUpperCase();
+  const toAcc = String(row?.to_account || '').trim().toUpperCase();
+  const hay = `${modeLower} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
 
   if (
-    mode.includes('cash to bank') ||
-    mode.includes('cash_to_bank') ||
-    mode.includes('cash->bank') ||
+    isBankToInvestmentMode(mode) ||
+    toAcc === 'INVESTMENT_FD' ||
+    hay.includes('bank to investment') ||
+    hay.includes('bank_to_investment')
+  ) {
+    return 'BANK_TO_INVESTMENT';
+  }
+
+  if (
+    isInvestmentToBankMode(mode) ||
+    fromAcc === 'INVESTMENT_FD' ||
+    hay.includes('investment to bank') ||
+    hay.includes('investment_to_bank')
+  ) {
+    return 'INVESTMENT_TO_BANK';
+  }
+
+  if (isBankToBankMode(mode) || hay.includes('bank to bank') || hay.includes('bank_to_bank')) {
+    return 'BANK_TO_BANK';
+  }
+
+  if (
+    isCashToBankMode(mode) ||
+    fromAcc === 'CASH' ||
+    modeLower.includes('cash to bank') ||
+    modeLower.includes('cash_to_bank') ||
+    modeLower.includes('cash->bank') ||
     hay.includes('deposit to bank') ||
     hay.includes('cash to upi') ||
     hay.includes('cash to online')
@@ -46,9 +107,11 @@ function getTransferDirection(row) {
   }
 
   if (
-    mode.includes('bank to cash') ||
-    mode.includes('bank_to_cash') ||
-    mode.includes('bank->cash') ||
+    isBankToCashMode(mode) ||
+    toAcc === 'CASH' ||
+    modeLower.includes('bank to cash') ||
+    modeLower.includes('bank_to_cash') ||
+    modeLower.includes('bank->cash') ||
     hay.includes('withdrawal') ||
     hay.includes('withdraw') ||
     hay.includes('bank to cash')
@@ -56,16 +119,27 @@ function getTransferDirection(row) {
     return 'ONLINE_TO_CASH';
   }
 
-  // Default: if mode is Online/UPI/Bank, treat as Cash -> Bank; if Cash, treat as Bank -> Cash
-  if (isOnlineMode(mode) || mode.includes('bank')) return 'CASH_TO_ONLINE';
-  if (isCashMode(mode)) return 'ONLINE_TO_CASH';
+  if (isOnlineMode(modeLower) || modeLower.includes('bank')) return 'BANK_TO_BANK';
+  if (isCashMode(modeLower)) return 'ONLINE_TO_CASH';
   return 'CASH_TO_ONLINE';
+}
+
+function getEffectivePaymentYear(row, fallbackYear) {
+  const rawPay = row?.payment_year;
+  if (rawPay !== null && rawPay !== undefined && String(rawPay).trim() !== '') {
+    const parsed = Number(rawPay);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const rawYr = row?.year;
+  if (rawYr !== null && rawYr !== undefined && String(rawYr).trim() !== '') {
+    const parsed = Number(rawYr);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackYear;
 }
 
 /**
  * Matches an account row against selected festival/event ('ALL', 'Puja', 'Holi', 'Jatra').
- * Strict category-first matching prevents NOC/Rent/Annual rows (even if notes mention Puja)
- * and cross-event expenses (like Jatra Expenses) from leaking into Puja Utsav.
  */
 export function matchesCashbookEvent(row, eventKey) {
   if (!eventKey || eventKey === 'ALL') return true;
@@ -83,18 +157,12 @@ export function matchesCashbookEvent(row, eventKey) {
 
   if (eventKey === 'Jatra') {
     if (hasPuja || hasHoli) return false;
-    return (
-      hasJatra ||
-      JATRA_KEYS.some((k) => descNote.includes(k.toLowerCase()))
-    );
+    return hasJatra || JATRA_KEYS.some((k) => descNote.includes(k.toLowerCase()));
   }
 
   if (eventKey === 'Holi') {
     if (hasPuja || hasJatra) return false;
-    return (
-      hasHoli ||
-      HOLI_KEYS.some((k) => descNote.includes(k.toLowerCase()))
-    );
+    return hasHoli || HOLI_KEYS.some((k) => descNote.includes(k.toLowerCase()));
   }
 
   if (eventKey === 'Puja') {
@@ -133,8 +201,7 @@ export function splitArrearsAndCurrent(rows, selectedYear) {
 
 /**
  * Computes ledger totals, Cash vs Online split, Transfer/Contra adjustments,
- * and Opening/Closing balances (respecting optional cutoff year carry-forward).
- * Note: Only 'Paid' entries count as settled cashbook movement.
+ * Investment opening metadata, and Opening/Closing balances strictly for the active period.
  */
 export function computeCashbookLedger(
   allEntries,
@@ -144,6 +211,7 @@ export function computeCashbookLedger(
     openingBalance = 0,
     openingCashBalance = null,
     openingOnlineBalance = null,
+    openingInvestmentBalance = 0,
     openingBalanceCutoffYear = null,
   } = {}
 ) {
@@ -157,26 +225,23 @@ export function computeCashbookLedger(
 
   const paidRows = (allEntries || []).filter((r) => r.status === 'Paid');
 
-  // Prior years net movement after cutoff year for automatic carry-forward
   let priorNet = 0;
   let priorCashNet = 0;
   let priorOnlineNet = 0;
 
   paidRows.forEach((r) => {
-    const rYr = Number(r.year) || yrNum;
-    const payYr = Number(r.payment_year) || rYr;
-    const effectiveYr = Math.max(rYr, payYr);
-
-    const isBeforeOrAtCutoff = cutoffNum !== null && effectiveYr <= cutoffNum;
-    if (isBeforeOrAtCutoff || effectiveYr >= yrNum) return;
+    const payYr = getEffectivePaymentYear(r, yrNum);
+    const isBeforeOrAtCutoff = cutoffNum !== null && payYr <= cutoffNum;
+    if (isBeforeOrAtCutoff || payYr >= yrNum) return;
 
     const amt = Number(r.amount) || 0;
     if (isTransferEntry(r)) {
+      if (isCashBacklogSettlementTransfer(r)) return;
       const dir = getTransferDirection(r);
       if (dir === 'CASH_TO_ONLINE') {
         priorCashNet -= amt;
         priorOnlineNet += amt;
-      } else {
+      } else if (dir === 'ONLINE_TO_CASH') {
         priorOnlineNet -= amt;
         priorCashNet += amt;
       }
@@ -194,23 +259,25 @@ export function computeCashbookLedger(
     }
   });
 
-  const baseOpening = Number(openingBalance || 0);
-  const effectiveOpening = baseOpening + priorNet;
-
   const hasSplitOpening =
     openingCashBalance !== null || openingOnlineBalance !== null;
-  const effectiveCashOpening =
-    (hasSplitOpening ? Number(openingCashBalance || 0) : baseOpening) + priorCashNet;
-  const effectiveOnlineOpening =
-    (hasSplitOpening ? Number(openingOnlineBalance || 0) : 0) + priorOnlineNet;
+  const baseCashOpening = hasSplitOpening
+    ? Number(openingCashBalance || 0)
+    : Number(openingBalance || 0);
+  const baseOnlineOpening = hasSplitOpening
+    ? Number(openingOnlineBalance || 0)
+    : 0;
+  const baseInvestmentOpening = Number(openingInvestmentBalance || 0);
 
-  // Entries belonging to selectedYear (either transaction year or payment_year)
-  const yearRows = paidRows.filter((r) => {
-    const rYr = Number(r.year) || yrNum;
-    const payYr = Number(r.payment_year) || rYr;
-    return rYr === yrNum || payYr === yrNum;
-  });
+  const effectiveCashOpening = baseCashOpening + priorCashNet;
+  const effectiveOnlineOpening = baseOnlineOpening + priorOnlineNet;
+  const effectiveOpening = hasSplitOpening
+    ? effectiveCashOpening + effectiveOnlineOpening
+    : Number(openingBalance || 0) + priorNet;
+  const totalAssetOpening = effectiveOpening + baseInvestmentOpening;
 
+  // Strict payment_year match for the selected period
+  const yearRows = paidRows.filter((r) => getEffectivePaymentYear(r, yrNum) === yrNum);
   const eventRows = yearRows.filter((r) => matchesCashbookEvent(r, eventKey));
 
   const transfers = eventRows.filter((r) => isTransferEntry(r));
@@ -241,16 +308,41 @@ export function computeCashbookLedger(
 
   let cashTransferDelta = 0;
   let onlineTransferDelta = 0;
+  let transferTotal = 0;
+  let transferCashToBank = 0;
+  let transferBankToCash = 0;
+  let transferBankToBank = 0;
+  let transferBankToInvestment = 0;
+  let transferInvestmentToBank = 0;
+  let transferBacklogSettlement = 0;
 
   transfers.forEach((r) => {
     const amt = Number(r.amount) || 0;
+    transferTotal += amt;
     const dir = getTransferDirection(r);
+
+    if (dir === 'BANK_TO_INVESTMENT') {
+      transferBankToInvestment += amt;
+      return;
+    }
+    if (dir === 'INVESTMENT_TO_BANK') {
+      transferInvestmentToBank += amt;
+      return;
+    }
     if (dir === 'CASH_TO_ONLINE') {
-      cashTransferDelta -= amt;
-      onlineTransferDelta += amt;
-    } else {
+      transferCashToBank += amt;
+      if (isCashBacklogSettlementTransfer(r)) {
+        transferBacklogSettlement += amt;
+      } else {
+        cashTransferDelta -= amt;
+        onlineTransferDelta += amt;
+      }
+    } else if (dir === 'ONLINE_TO_CASH') {
+      transferBankToCash += amt;
       onlineTransferDelta -= amt;
       cashTransferDelta += amt;
+    } else {
+      transferBankToBank += amt;
     }
   });
 
@@ -267,28 +359,44 @@ export function computeCashbookLedger(
       if (!map[cat]) map[cat] = [];
       map[cat].push(item);
     });
-    return Object.entries(map).map(([category, items]) => {
-      const split = splitArrearsAndCurrent(items, yrNum);
-      const total = items.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-      return {
-        category,
-        items,
-        total,
-        ...split,
-      };
-    });
+    return Object.entries(map)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([category, items]) => {
+        const sortedItems = [...items].sort((a, b) => {
+          const dCmp = String(b?.date || '').localeCompare(String(a?.date || ''));
+          if (dCmp !== 0) return dCmp;
+          return String(b?.id || '').localeCompare(String(a?.id || ''));
+        });
+        const split = splitArrearsAndCurrent(sortedItems, yrNum);
+        const total = sortedItems.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+        return {
+          category,
+          items: sortedItems,
+          total,
+          ...split,
+        };
+      });
   };
 
   return {
     effectiveOpening,
     effectiveCashOpening,
     effectiveOnlineOpening,
+    openingInvestmentBalance: baseInvestmentOpening,
+    totalAssetOpening,
     totalIn,
     cashIn,
     onlineIn,
     totalOut,
     cashOut,
     onlineOut,
+    transferTotal,
+    transferCashToBank,
+    transferBankToCash,
+    transferBankToBank,
+    transferBankToInvestment,
+    transferInvestmentToBank,
+    transferBacklogSettlement,
     cashTransferDelta,
     onlineTransferDelta,
     netDiff,
@@ -306,4 +414,3 @@ export function computeCashbookLedger(
 export function checkCashbookAccess(lockRule, { isSuperadmin = false, canEdit = false } = {}) {
   return evaluateModuleTimeLock(lockRule, { isSuperadmin, canEdit });
 }
-

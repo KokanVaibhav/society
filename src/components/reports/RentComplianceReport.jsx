@@ -21,6 +21,14 @@ const FILTERS = [
   { key: 'NOC_PENDING', mr: 'NOC थकीत', en: 'NOC Pending' },
 ];
 
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export default function RentComplianceReport({
   leases = [],
   yearFilter = 'ALL',
@@ -60,7 +68,7 @@ export default function RentComplianceReport({
           const yrs = String(r.financial_year || '')
             .split(',')
             .map((y) => y.trim());
-          if (!yrs.includes(String(yearFilter))) return false;
+          if (!yrs.includes(String(yearFilter).trim())) return false;
         }
 
         if (chip === 'EXPIRING' && !r.isExpiringSoon && !r.isExpired) return false;
@@ -71,22 +79,27 @@ export default function RentComplianceReport({
         const hay = `${r.flat_no || ''} ${r.owner_name || ''} ${r.rent_person_name || ''} ${r.record_code || ''}`.toLowerCase();
         return hay.includes(q);
       })
-      .sort((a, b) =>
-        String(a.flat_no || '').localeCompare(String(b.flat_no || ''), undefined, {
+      .sort((a, b) => {
+        const flatCmp = String(a.flat_no || '').localeCompare(String(b.flat_no || ''), undefined, {
           numeric: true,
-        })
-      );
+        });
+        if (flatCmp !== 0) return flatCmp;
+        const endCmp = String(b.end_date || '').localeCompare(String(a.end_date || ''));
+        if (endCmp !== 0) return endCmp;
+        return String(b.id || '').localeCompare(String(a.id || ''));
+      });
   }, [leases, yearFilter, chip, search]);
 
   const metrics = useMemo(() => {
     const activeCount = rows.filter((r) => r.isLeaseActive).length;
     const expiringCount = rows.filter((r) => r.isExpiringSoon || r.isExpired).length;
     const missingDocCount = rows.filter((r) => !r.agreementDone || !r.policeDone).length;
+    const totalNocAmt = rows.reduce((s, r) => s + (Number(r.noc_amount) || 2000), 0);
     const nocPendingAmt = rows
       .filter((r) => !r.nocPaid)
       .reduce((s, r) => s + (Number(r.noc_amount) || 2000), 0);
 
-    return { activeCount, expiringCount, missingDocCount, nocPendingAmt };
+    return { activeCount, expiringCount, missingDocCount, totalNocAmt, nocPendingAmt };
   }, [rows]);
 
   const handleExportExcel = () => {
@@ -96,6 +109,7 @@ export default function RentComplianceReport({
     }
     const exportData = rows.map((r) => ({
       Flat_No: r.flat_no || '',
+      Financial_Year: r.financial_year || '',
       Owner: r.owner_name || '',
       Tenant: r.rent_person_name || '',
       Start_Date: r.start_date || '',
@@ -119,13 +133,13 @@ export default function RentComplianceReport({
       .map(
         (r) => `
           <tr>
-            <td style="font-weight:800;">Flat ${r.flat_no || '-'}</td>
-            <td>${r.owner_name || '-'}</td>
-            <td>${r.rent_person_name || '-'}</td>
-            <td>${r.end_date ? formatShortDate(r.end_date) : '-'}</td>
+            <td style="font-weight:800;">Flat ${escapeHtml(r.flat_no || '-')}</td>
+            <td>${escapeHtml(r.owner_name || '-')}</td>
+            <td>${escapeHtml(r.rent_person_name || '-')}</td>
+            <td>${escapeHtml(r.end_date ? formatShortDate(r.end_date) : '-')}</td>
             <td style="text-align:center;">${r.agreementDone ? '✓' : '✕'}</td>
             <td style="text-align:center;">${r.policeDone ? '✓' : '✕'}</td>
-            <td style="text-align:right;">${formatINR(r.noc_amount || 2000)}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.noc_amount || 2000))}</td>
             <td style="text-align:center;">${r.nocPaid ? 'Paid' : 'Pending'}</td>
           </tr>
         `
@@ -143,15 +157,44 @@ export default function RentComplianceReport({
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
             .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
             table { width:100%; border-collapse:collapse; font-size:11px; }
             th, td { border:1px solid #cbd5e1; padding:6px; }
             th { background:#f1f5f9; text-align:left; }
+            tfoot td { background:#e2e8f0; font-weight:900; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
             .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
           </style>
         </head>
         <body>
           <h2>कोकण वैभव चाळ कमिटी — Rent, NOC &amp; Agreement Compliance</h2>
-          <div class="sub">Year Scope: ${yearFilter} • Filter: ${chip}</div>
+          <div class="sub">Financial Year: ${escapeHtml(yearFilter)} • Filter: ${escapeHtml(chip)} • Rows: ${rows.length}</div>
+          <div class="cards">
+            <div class="card">
+              <div class="card-lbl">Active Leases</div>
+              <div class="card-val">${metrics.activeCount}</div>
+              <div class="card-sub">Total rows: ${rows.length}</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Expiring / Expired</div>
+              <div class="card-val">${metrics.expiringCount}</div>
+              <div class="card-sub">Within 30 days / overdue</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Missing Docs</div>
+              <div class="card-val">${metrics.missingDocCount}</div>
+              <div class="card-sub">Agreement / Police</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">NOC Pending</div>
+              <div class="card-val">${escapeHtml(formatINR(metrics.nocPendingAmt))}</div>
+              <div class="card-sub">Total NOC: ${escapeHtml(formatINR(metrics.totalNocAmt))}</div>
+            </div>
+          </div>
           <table>
             <thead>
               <tr>
@@ -166,9 +209,16 @@ export default function RentComplianceReport({
               </tr>
             </thead>
             <tbody>${bodyRows}</tbody>
+            <tfoot>
+              <tr>
+                <td colspan="6">TOTAL (${rows.length})</td>
+                <td style="text-align:right;">${escapeHtml(formatINR(metrics.totalNocAmt))}</td>
+                <td style="text-align:center;">Pending: ${escapeHtml(formatINR(metrics.nocPendingAmt))}</td>
+              </tr>
+            </tfoot>
           </table>
           <div class="footer">
-            <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
         </body>
@@ -298,10 +348,10 @@ export default function RentComplianceReport({
           <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
             <tr>
               <th className="px-3.5 py-2.5">{isMarathi ? 'खोली' : 'Flat'}</th>
-              <th className="px-3 py-2.5">{isMarathi ? 'मालक / भाडेकरू' : 'Owner / Tenant'}</th>
-              <th className="px-3 py-2.5">{isMarathi ? 'मुदत समाप्ती' : 'End Date'}</th>
-              <th className="px-3 py-2.5 text-center">Agreement</th>
-              <th className="px-3 py-2.5 text-center">Police</th>
+              <th className="px-3.5 py-2.5">{isMarathi ? 'मालक / भाडेकरू' : 'Owner / Tenant'}</th>
+              <th className="px-3.5 py-2.5">{isMarathi ? 'मुदत समाप्ती' : 'End Date'}</th>
+              <th className="px-3.5 py-2.5 text-center">Agreement</th>
+              <th className="px-3.5 py-2.5 text-center">Police</th>
               <th className="px-3.5 py-2.5 text-center">NOC</th>
             </tr>
           </thead>
@@ -318,13 +368,13 @@ export default function RentComplianceReport({
                   <td className="px-3.5 py-2.5 font-black text-slate-900 whitespace-nowrap">
                     {isMarathi ? 'रूम' : 'Flat'} {fmtNum(r.flat_no)}
                   </td>
-                  <td className="px-3 py-2.5">
+                  <td className="px-3.5 py-2.5">
                     <div className="font-bold text-slate-900">{r.owner_name || '-'}</div>
                     <div className="text-[10px] text-slate-500">
                       {r.rent_person_name || (isMarathi ? 'भाडेकरू नोंद बाकी' : 'No tenant')}
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap">
+                  <td className="px-3.5 py-2.5 whitespace-nowrap">
                     <div className="text-slate-800 font-semibold">
                       {r.end_date ? formatShortDate(r.end_date) : '-'}
                     </div>
@@ -340,14 +390,14 @@ export default function RentComplianceReport({
                       </span>
                     ) : null}
                   </td>
-                  <td className="px-3 py-2.5 text-center font-bold">
+                  <td className="px-3.5 py-2.5 text-center font-bold">
                     {r.agreementDone ? (
                       <span className="text-emerald-700">✓</span>
                     ) : (
                       <span className="text-rose-600">✕</span>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 text-center font-bold">
+                  <td className="px-3.5 py-2.5 text-center font-bold">
                     {r.policeDone ? (
                       <span className="text-emerald-700">✓</span>
                     ) : (

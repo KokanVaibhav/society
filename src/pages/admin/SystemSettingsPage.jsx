@@ -1,15 +1,16 @@
 // src/pages/admin/SystemSettingsPage.jsx
 import React, { useEffect, useState } from 'react';
-import { ShieldCheck, Landmark, Calendar } from 'lucide-react';
+import { ShieldCheck, Landmark, Calendar, Wallet } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { isSuperadminRole } from '../../utils/accessControlHelpers';
 import RolePermissionsMatrixCard from '../../components/settings/RolePermissionsMatrixCard';
 import CashbookAccessCard from '../../components/permissions/CashbookAccessCard';
 import PaymentProfilesCard from '../../components/settings/PaymentProfilesCard';
+import OpeningBalancesCard from '../../components/settings/OpeningBalancesCard';
 
 const SETTINGS_TAB_STORAGE_KEY = 'kv_system_settings_active_tab_v1';
-const VALID_TABS = ['permissions', 'cashbook', 'payments'];
+const VALID_TABS = ['permissions', 'cashbook', 'payments', 'balances'];
 
 function readInitialTab() {
   try {
@@ -18,7 +19,9 @@ function readInitialTab() {
     if (qMatch && VALID_TABS.includes(qMatch[1].toLowerCase())) {
       return qMatch[1].toLowerCase();
     }
-    const saved = sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY) || localStorage.getItem(SETTINGS_TAB_STORAGE_KEY);
+    const saved =
+      sessionStorage.getItem(SETTINGS_TAB_STORAGE_KEY) ||
+      localStorage.getItem(SETTINGS_TAB_STORAGE_KEY);
     if (saved && VALID_TABS.includes(saved)) {
       return saved;
     }
@@ -36,7 +39,7 @@ export default function SystemSettingsPage() {
     isSuperadminRole(activeRole) || isSuperadminRole(profile?.global_role);
   const actorName = profile?.full_name || user?.email || activeRole || 'Superadmin';
 
-  const [activeTab, setActiveTab] = useState(readInitialTab); // 'permissions' | 'cashbook' | 'payments'
+  const [activeTab, setActiveTab] = useState(readInitialTab); // 'permissions' | 'cashbook' | 'payments' | 'balances'
 
   useEffect(() => {
     try {
@@ -61,8 +64,8 @@ export default function SystemSettingsPage() {
             </h1>
             <p className="text-xs text-slate-500">
               {isMarathi
-                ? 'Permissions, Cashbook Lock आणि UPI/Bank Profiles वेगवेगळ्या टॅबमध्ये'
-                : 'Switch cleanly between Permissions, Cashbook Lock, and UPI & Bank profiles'}
+                ? 'Permissions, Cashbook Lock, UPI/Bank Profiles आणि Opening Balances वेगवेगळ्या टॅबमध्ये'
+                : 'Switch cleanly between Permissions, Cashbook Lock, UPI & Bank profiles, and Opening Balances'}
             </p>
           </div>
         </div>
@@ -106,6 +109,21 @@ export default function SystemSettingsPage() {
             <Landmark className="w-3.5 h-3.5" />
             <span>{isMarathi ? 'UPI व बँक' : 'UPI & Bank'}</span>
           </button>
+
+          {isSuperadmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('balances')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold whitespace-nowrap transition cursor-pointer ${
+                activeTab === 'balances'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              <span>{isMarathi ? 'Opening Balances' : 'Opening Balances'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -125,6 +143,14 @@ export default function SystemSettingsPage() {
         <PaymentProfilesCard
           isMarathi={isMarathi}
           isSuperadmin={isSuperadmin}
+        />
+      )}
+
+      {activeTab === 'balances' && isSuperadmin && (
+        <OpeningBalancesCard
+          isMarathi={isMarathi}
+          isSuperadmin={isSuperadmin}
+          actorName={actorName}
         />
       )}
     </div>

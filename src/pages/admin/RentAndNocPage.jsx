@@ -38,9 +38,70 @@ const CHIP_FILTERS = [
 ];
 
 const PAGE_SIZE_OPTIONS = [10, 15, 20, 25];
+const FETCH_BATCH_SIZE = 1000;
+const MAX_FETCH_ROWS = 50000;
 
 function normalizeToken(v = '') {
   return String(v || '').trim().toLowerCase();
+}
+
+// Extract the highest numeric year from financial_year (e.g. "2024, 2025" -> 2025)
+function getMaxFinancialYear(fyValue = '') {
+  const matches = String(fyValue || '').match(/\d{4}/g);
+  if (!matches || matches.length === 0) return 0;
+  return Math.max(...matches.map((y) => Number(y) || 0));
+}
+
+async function fetchAllRoomLeases() {
+  const allRows = [];
+  let from = 0;
+
+  while (from < MAX_FETCH_ROWS) {
+    const to = from + FETCH_BATCH_SIZE - 1;
+    const { data, error } = await supabase
+      .from('room_leases')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+
+    if (error) return { data: null, error };
+
+    const chunk = Array.isArray(data) ? data : [];
+    allRows.push(...chunk);
+
+    if (chunk.length < FETCH_BATCH_SIZE) break;
+    from += FETCH_BATCH_SIZE;
+  }
+
+  return { data: allRows, error: null };
+}
+
+async function fetchAllNocAccounts() {
+  const allRows = [];
+  let from = 0;
+
+  while (from < MAX_FETCH_ROWS) {
+    const to = from + FETCH_BATCH_SIZE - 1;
+    const { data, error } = await supabase
+      .from('society_accounts')
+      .select('*')
+      .eq('category', 'NOC Charges')
+      .or('status.is.null,status.neq.Deleted')
+      .order('date', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+
+    if (error) return { data: null, error };
+
+    const chunk = Array.isArray(data) ? data : [];
+    allRows.push(...chunk);
+
+    if (chunk.length < FETCH_BATCH_SIZE) break;
+    from += FETCH_BATCH_SIZE;
+  }
+
+  return { data: allRows, error: null };
 }
 
 export default function RentAndNocPage() {
@@ -66,24 +127,18 @@ export default function RentAndNocPage() {
   const [editingRecord, setEditingRecord] = useState(null);
   const [markingPaidId, setMarkingPaidId] = useState(null);
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
 
   const loadRentData = useCallback(async () => {
     setLoading(true);
     const [
       { data: leaseRows, error: leaseErr },
-      { data: accRows },
+      { data: accRows, error: accErr },
       { data: flatRows },
       { data: profRows },
     ] = await Promise.all([
-      supabase
-        .from('room_leases')
-        .select('*')
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('society_accounts')
-        .select('*')
-        .eq('category', 'NOC Charges')
-        .neq('status', 'Deleted'),
+      fetchAllRoomLeases(),
+      fetchAllNocAccounts(),
       supabase.from('user_flats').select('*'),
       supabase.from('user_profiles').select('id, full_name, mobile, email, status'),
     ]);
@@ -96,6 +151,13 @@ export default function RentAndNocPage() {
         leaseErr.message
       );
       return;
+    }
+
+    if (accErr) {
+      showError(
+        isMarathi ? 'NOC हिशोब नोंदी लोड झाल्या नाहीत' : 'Failed to load NOC account records',
+        accErr.message
+      );
     }
 
     setLeases(Array.isArray(leaseRows) ? leaseRows : []);
@@ -131,7 +193,6 @@ export default function RentAndNocPage() {
       String(a.flatNo).localeCompare(String(b.flatNo), undefined, { numeric: true })
     );
   }, [flats, profiles]);
-
 
   const nocAccountByLease = useMemo(() => {
     const byRefOrInv = new Map();
@@ -241,7 +302,11 @@ export default function RentAndNocPage() {
     };
   }, [enrichedLeases]);
 
-  // Smart Search: Exact flat_no match is prioritized at the top
+  // Smart Search & Sorting:
+  // 1) Exact flat_no match first (when searching)
+  // 2) Pending / Unpaid first
+  // 3) Financial year descending (newest year first)
+  // 4) Created_at descending (tie-breaker)
   const filteredLeases = useMemo(() => {
     const rawQ = search.trim().toLowerCase();
     const flatQ = rawQ.replace(/^(flat|rm|room|खोली)\s*/i, '').trim();
@@ -250,7 +315,10 @@ export default function RentAndNocPage() {
     const matched = enrichedLeases.filter((r) => {
       const matchesYear =
         yearFilter === 'ALL' ||
-        String(r.financial_year || '').includes(String(yearFilter));
+        String(r.financial_year || '')
+          .split(',')
+          .map((y) => y.trim())
+          .includes(String(yearFilter));
 
       let matchesChip = true;
       if (chipFilter === 'ACTIVE') matchesChip = r.isCurrentlyActive;
@@ -275,12 +343,25 @@ export default function RentAndNocPage() {
       );
     });
 
-    if (!flatQ) return matched;
+    return [...matched].sort((a, b) => {
+      if (flatQ) {
+        const aExact = String(a.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
+        const bExact = String(b.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+      }
 
-    return matched.sort((a, b) => {
-      const aExact = String(a.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
-      const bExact = String(b.flat_no || '').trim().toLowerCase() === flatQ ? 0 : 1;
-      return aExact - bExact;
+      // Pending / Unpaid first
+      const aPendingRank = a.isPaid ? 1 : 0;
+      const bPendingRank = b.isPaid ? 1 : 0;
+      if (aPendingRank !== bPendingRank) return aPendingRank - bPendingRank;
+
+      // Financial year descending (newest first)
+      const aYear = getMaxFinancialYear(a.financial_year);
+      const bYear = getMaxFinancialYear(b.financial_year);
+      if (aYear !== bYear) return bYear - aYear;
+
+      // Created_at descending tie-breaker
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
     });
   }, [enrichedLeases, yearFilter, chipFilter, search]);
 
@@ -338,7 +419,7 @@ export default function RentAndNocPage() {
     );
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
-const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
+
   const handlePrintPdf = () => {
     if (filteredLeases.length === 0) {
       showWarning(isMarathi ? 'प्रिंटसाठी डेटा नाही' : 'No records to print');
@@ -413,7 +494,10 @@ const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
     setMarkingPaidId(null);
 
     if (leaseErr) {
-      showError(isMarathi ? 'स्टेटस अपडेट झाला नाही' : 'Lease status update failed', leaseErr.message);
+      showError(
+        isMarathi ? 'स्टेटस अपडेट झाला नाही' : 'Lease status update failed',
+        leaseErr.message
+      );
       return;
     }
 
@@ -493,16 +577,15 @@ const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
             <span>PDF</span>
           </button>
 
-                <select
-  value={pdfSortBy}
-  onChange={(e) => setPdfSortBy(e.target.value)}
-  className="px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
-  title={isMarathi ? 'PDF सॉर्टिंग' : 'PDF Sort Order'}
->
-  <option value="year">{isMarathi ? 'PDF: Year' : 'PDF: Year'}</option>
-  <option value="flat">{isMarathi ? 'PDF: Flat' : 'PDF: Flat'}</option>
-</select>
-
+          <select
+            value={pdfSortBy}
+            onChange={(e) => setPdfSortBy(e.target.value)}
+            className="px-2 py-1.5 rounded-lg sm:rounded-xl border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+            title={isMarathi ? 'PDF सॉर्टिंग' : 'PDF Sort Order'}
+          >
+            <option value="year">{isMarathi ? 'PDF: Year' : 'PDF: Year'}</option>
+            <option value="flat">{isMarathi ? 'PDF: Flat' : 'PDF: Flat'}</option>
+          </select>
 
           <button
             type="button"
@@ -671,4 +754,3 @@ const [pdfSortBy, setPdfSortBy] = useState('year'); // 'year' | 'flat'
     </div>
   );
 }
-

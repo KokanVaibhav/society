@@ -6,6 +6,7 @@ import {
   Sparkles,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   Download,
   Printer,
   Link2,
@@ -17,7 +18,22 @@ import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportE
 import { showSuccess, showWarning } from '../../utils/alert';
 
 function isCashMode(mode) {
-  return String(mode || '').trim().toLowerCase() === 'cash';
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash' || m === 'रोख';
+}
+
+function getStrictColumnYear(row, field) {
+  const val = row?.[field];
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
+}
+
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function parseCsvLine(line) {
@@ -47,7 +63,9 @@ function parseCsvLine(line) {
 
 function parseNumber(raw) {
   if (raw == null) return 0;
-  const cleaned = String(raw).replace(/[₹,\s]/g, '').replace(/[()]/g, (m) => (m === '(' ? '-' : ''));
+  const cleaned = String(raw)
+    .replace(/[₹,\s]/g, '')
+    .replace(/[()]/g, (m) => (m === '(' ? '-' : ''));
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : 0;
 }
@@ -85,23 +103,36 @@ function parseBankCsv(text) {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  if (lines.length < 2) return [];
+  if (lines.length < 2) {
+    return { rows: [], parseErrors: ['CSV has fewer than 2 lines / missing header.'] };
+  }
 
   const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
-
-  const findCol = (keywords) =>
-    headers.findIndex((h) => keywords.some((k) => h.includes(k)));
+  const findCol = (keywords) => headers.findIndex((h) => keywords.some((k) => h.includes(k)));
 
   const dateIdx = findCol(['date', 'txn date', 'value date', 'दिनांक']);
-  const descIdx = findCol(['narration', 'description', 'particulars', 'remark', 'details', 'तपशील']);
+  const descIdx = findCol([
+    'narration',
+    'description',
+    'particulars',
+    'remark',
+    'details',
+    'तपशील',
+  ]);
   const refIdx = findCol(['utr', 'ref', 'chq', 'cheque', 'reference']);
   const creditIdx = findCol(['credit', 'deposit', 'cr', 'जमा']);
   const debitIdx = findCol(['debit', 'withdrawal', 'dr', 'खर्च']);
   const amtIdx = findCol(['amount', 'amt', 'रक्कम']);
 
-  return lines.slice(1).map((line, idx) => {
+  const parseErrors = [];
+  const seenSignatures = new Set();
+  const rows = [];
+
+  lines.slice(1).forEach((line, idx) => {
+    const lineNo = idx + 2;
     const cols = parseCsvLine(line);
-    const date = normalizeDate(dateIdx >= 0 ? cols[dateIdx] : cols[0]);
+    const rawDate = dateIdx >= 0 ? cols[dateIdx] : cols[0];
+    const date = normalizeDate(rawDate);
     const narration = (descIdx >= 0 ? cols[descIdx] : cols[1]) || '';
     const ref = (refIdx >= 0 ? cols[refIdx] : '') || '';
 
@@ -115,41 +146,79 @@ function parseBankCsv(text) {
       signedAmount = parseNumber(cols[amtIdx]);
     }
 
-    return {
-      bankId: `bank-${idx + 1}-${Date.now().toString(36)}`,
-      date,
-      narration,
-      ref,
-      amount: signedAmount,
-      type: signedAmount >= 0 ? 'Income' : 'Expense',
-      matchedTxId: '',
-      matchScore: 0,
-    };
-  }).filter((r) => r.date || Math.abs(r.amount) > 0);
+    const rowIssues = [];
+    if (!date) rowIssues.push(`Row ${lineNo}: Invalid/missing date ("${rawDate || ''}")`);
+    if (Math.abs(signedAmount) === 0) rowIssues.push(`Row ${lineNo}: Zero/invalid amount`);
+
+    const sig = `${date}|${signedAmount}|${String(ref || narration).trim().toLowerCase()}`;
+    const isDuplicate = seenSignatures.has(sig);
+    if (isDuplicate) rowIssues.push(`Row ${lineNo}: Possible duplicate CSV entry`);
+    seenSignatures.add(sig);
+
+    if (rowIssues.length > 0) {
+      parseErrors.push(...rowIssues);
+    }
+
+    if (date || Math.abs(signedAmount) > 0) {
+      rows.push({
+        bankId: `bank-${idx + 1}-${Date.now().toString(36)}`,
+        lineNo,
+        date,
+        narration,
+        ref,
+        amount: signedAmount,
+        type: signedAmount >= 0 ? 'Income' : 'Expense',
+        matchedTxId: '',
+        matchScore: 0,
+        issues: rowIssues,
+      });
+    }
+  });
+
+  return { rows, parseErrors };
 }
 
 export default function BankReconciliationReport({
   records = [],
   yearFilter = 'ALL',
+  paymentYearFilter = 'ALL',
+  statusFilter = 'ALL',
   isMarathi = false,
   actorName = 'Admin',
 }) {
   const fileInputRef = useRef(null);
   const [bankRows, setBankRows] = useState([]);
+  const [dryRunIssues, setDryRunIssues] = useState([]);
   const [showOnlyUnmatched, setShowOnlyUnmatched] = useState(false);
 
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
   const onlineLedgerRows = useMemo(() => {
-    return (Array.isArray(records) ? records : []).filter((r) => {
-      if (!r || r.status === 'Deleted') return false;
-      if (isCashMode(r.mode)) return false;
-      const yr = String(r.year || r.payment_year || '').trim();
-      if (yearFilter !== 'ALL' && yr !== String(yearFilter)) return false;
-      return true;
-    });
-  }, [records, yearFilter]);
+    return (Array.isArray(records) ? records : [])
+      .filter((r) => {
+        if (!r || r.status === 'Deleted') return false;
+        if (isCashMode(r.mode)) return false;
+        if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+
+        const rowYear = getStrictColumnYear(r, 'year');
+        const rowPayYear = getStrictColumnYear(r, 'payment_year');
+
+        if (yearFilter !== 'ALL' && rowYear !== String(yearFilter).trim()) return false;
+        if (
+          paymentYearFilter !== 'ALL' &&
+          rowPayYear !== String(paymentYearFilter).trim()
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const dCmp = String(b?.date || '').localeCompare(String(a?.date || ''));
+        if (dCmp !== 0) return dCmp;
+        return String(b?.id || '').localeCompare(String(a?.id || ''));
+      });
+  }, [records, yearFilter, paymentYearFilter, statusFilter]);
 
   const ledgerById = useMemo(() => {
     const map = new Map();
@@ -175,6 +244,7 @@ export default function BankReconciliationReport({
 
       let best = null;
       let bestScore = 0;
+      let nearMiss = null;
 
       for (const tx of onlineLedgerRows) {
         const txId = String(tx.id);
@@ -182,22 +252,26 @@ export default function BankReconciliationReport({
         if (tx.type && tx.type !== bankType) continue;
 
         const txAbs = Math.abs(Number(tx.amount) || 0);
-        if (Math.abs(txAbs - bankAbs) > 0.01) continue;
-
-        let score = 50; // exact amount + type match
+        const amtDiff = Math.abs(txAbs - bankAbs);
         const diff = daysDiff(b.date, tx.date);
-        if (diff === 0) score += 35;
-        else if (diff <= 3) score += 20;
-        else if (diff <= 7) score += 10;
 
-        const inv = String(tx.invoice_no || '').trim().toLowerCase();
-        const flat = String(tx.flat_no || '').trim().toLowerCase();
-        if (inv && hay.includes(inv)) score += 25;
-        if (flat && hay.includes(flat)) score += 10;
+        if (amtDiff <= 0.01) {
+          let score = 50;
+          if (diff === 0) score += 35;
+          else if (diff <= 3) score += 20;
+          else if (diff <= 7) score += 10;
 
-        if (score > bestScore) {
-          bestScore = score;
-          best = tx;
+          const inv = String(tx.invoice_no || '').trim().toLowerCase();
+          const flat = String(tx.flat_no || '').trim().toLowerCase();
+          if (inv && hay.includes(inv)) score += 25;
+          if (flat && hay.includes(flat)) score += 10;
+
+          if (score > bestScore) {
+            bestScore = score;
+            best = tx;
+          }
+        } else if (diff <= 3 && amtDiff <= Math.max(50, bankAbs * 0.05) && !nearMiss) {
+          nearMiss = tx;
         }
       }
 
@@ -207,10 +281,16 @@ export default function BankReconciliationReport({
           ...b,
           matchedTxId: String(best.id),
           matchScore: bestScore,
+          nearMissTxId: '',
         };
       }
 
-      return { ...b, matchedTxId: '', matchScore: 0 };
+      return {
+        ...b,
+        matchedTxId: '',
+        matchScore: 0,
+        nearMissTxId: nearMiss ? String(nearMiss.id) : '',
+      };
     });
   };
 
@@ -218,19 +298,27 @@ export default function BankReconciliationReport({
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const parsed = parseBankCsv(text);
+    const { rows: parsed, parseErrors } = parseBankCsv(text);
+
     if (parsed.length === 0) {
+      setDryRunIssues(parseErrors);
       showWarning(
         isMarathi ? 'CSV वाचता आला नाही' : 'Invalid Bank CSV',
-        isMarathi ? 'Date, Narration/Description, Debit/Credit किंवा Amount कॉलम तपासा.' : 'Check Date, Description, and Debit/Credit or Amount columns.'
+        isMarathi
+          ? 'Date, Narration/Description, Debit/Credit किंवा Amount कॉलम तपासा.'
+          : 'Check Date, Description, and Debit/Credit or Amount columns.'
       );
+      e.target.value = '';
       return;
     }
+
     const autoMatched = runAutoMatch(parsed);
     setBankRows(autoMatched);
+    setDryRunIssues(parseErrors);
+
     const matchedCount = autoMatched.filter((r) => r.matchedTxId).length;
     showSuccess(
-      isMarathi ? 'स्टेटमेंट लोड झाले' : 'Statement Imported',
+      isMarathi ? 'स्टेटमेंट लोड झाले (Dry-Run पूर्ण)' : 'Statement Imported (Dry-Run Ready)',
       isMarathi
         ? `${fmtNum(parsed.length)} नोंदींपैकी ${fmtNum(matchedCount)} auto-match झाल्या.`
         : `${matchedCount} of ${parsed.length} entries auto-matched.`
@@ -259,6 +347,42 @@ export default function BankReconciliationReport({
     );
   };
 
+  const diagnostics = useMemo(() => {
+    const unmatchedBankRows = bankRows.filter((r) => !r.matchedTxId);
+    const nearMissCount = unmatchedBankRows.filter((r) => r.nearMissTxId).length;
+    const unmatchedPaidLedgerRows = onlineLedgerRows.filter(
+      (r) => r.status === 'Paid' && !matchedLedgerIds.has(String(r.id))
+    );
+    const unapprovedOnlineRows = onlineLedgerRows.filter(
+      (r) => r.status === 'Pending' || r.status === 'Requested'
+    );
+
+    const items = [...dryRunIssues];
+    if (unmatchedBankRows.length > 0) {
+      items.push(
+        `Bank Unmatched: ${unmatchedBankRows.length} entries not matched to ledger (Near-miss: ${nearMissCount}).`
+      );
+    }
+    if (unmatchedPaidLedgerRows.length > 0) {
+      items.push(
+        `Ledger Paid Unmatched: ${unmatchedPaidLedgerRows.length} Paid online entries missing in Bank CSV.`
+      );
+    }
+    if (unapprovedOnlineRows.length > 0) {
+      items.push(
+        `Pending/Requested Online: ${unapprovedOnlineRows.length} entries are not Paid yet.`
+      );
+    }
+
+    return {
+      unmatchedBankCount: unmatchedBankRows.length,
+      nearMissCount,
+      unmatchedLedgerCount: unmatchedPaidLedgerRows.length,
+      unapprovedOnlineCount: unapprovedOnlineRows.length,
+      items,
+    };
+  }, [bankRows, dryRunIssues, onlineLedgerRows, matchedLedgerIds]);
+
   const metrics = useMemo(() => {
     const bookOnlineNet = onlineLedgerRows.reduce((sum, r) => {
       if (r.status === 'Pending' || r.status === 'Requested') return sum;
@@ -268,20 +392,16 @@ export default function BankReconciliationReport({
 
     const bankNet = bankRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
     const matchedCount = bankRows.filter((r) => r.matchedTxId).length;
-    const unmatchedBankCount = bankRows.length - matchedCount;
-    const unmatchedLedgerCount = onlineLedgerRows.filter(
-      (r) => r.status === 'Paid' && !matchedLedgerIds.has(String(r.id))
-    ).length;
 
     return {
       bookOnlineNet,
       bankNet,
       variance: bookOnlineNet - bankNet,
       matchedCount,
-      unmatchedBankCount,
-      unmatchedLedgerCount,
+      unmatchedBankCount: bankRows.length - matchedCount,
+      unmatchedLedgerCount: diagnostics.unmatchedLedgerCount,
     };
-  }, [onlineLedgerRows, bankRows, matchedLedgerIds]);
+  }, [onlineLedgerRows, bankRows, diagnostics.unmatchedLedgerCount]);
 
   const visibleRows = useMemo(() => {
     if (!showOnlyUnmatched) return bankRows;
@@ -302,6 +422,7 @@ export default function BankReconciliationReport({
         Bank_Amount: b.amount,
         Status: tx ? 'Matched' : 'Unmatched',
         Match_Score: b.matchScore || 0,
+        DryRun_Issues: (b.issues || []).join(' | '),
         Ledger_Flat: tx?.flat_no || '',
         Ledger_Category: tx?.category || '',
         Ledger_Invoice: tx?.invoice_no || '',
@@ -322,15 +443,22 @@ export default function BankReconciliationReport({
         const tx = b.matchedTxId ? ledgerById.get(String(b.matchedTxId)) : null;
         return `
           <tr>
-            <td>${b.date || '-'}</td>
-            <td>${b.narration || '-'}</td>
-            <td style="text-align:right; font-weight:700;">${formatINR(b.amount)}</td>
+            <td>${escapeHtml(b.date || '-')}</td>
+            <td>${escapeHtml(b.narration || '-')}</td>
+            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(b.amount))}</td>
             <td style="text-align:center;">${tx ? 'Matched' : 'Unmatched'}</td>
-            <td>${tx ? `Flat ${tx.flat_no || '-'} • ${tx.category || ''}` : '-'}</td>
+            <td>${escapeHtml(tx ? `Flat ${tx.flat_no || '-'} • ${tx.category || ''}` : '-')}</td>
           </tr>
         `;
       })
       .join('');
+
+    const issuesHtml =
+      diagnostics.items.length > 0
+        ? `<div class="warn-box"><strong>Dry-Run Warnings / Issues:</strong><ul>${diagnostics.items
+            .map((it) => `<li>${escapeHtml(it)}</li>`)
+            .join('')}</ul></div>`
+        : '';
 
     win.document.write(`
       <!doctype html>
@@ -343,19 +471,29 @@ export default function BankReconciliationReport({
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
             .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:10px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+            .warn-box { border:1px solid #f59e0b; background:#fffbeb; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:10px; }
+            .warn-box ul { margin:4px 0 0 16px; padding:0; }
             table { width:100%; border-collapse:collapse; font-size:11px; }
             th, td { border:1px solid #cbd5e1; padding:6px; }
             th { background:#f1f5f9; text-align:left; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
             .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
           </style>
         </head>
         <body>
           <h2>कोकण वैभव चाळ कमिटी — Bank Reconciliation Statement</h2>
-          <div class="sub">
-            Book Online Net: ${formatINR(metrics.bookOnlineNet)} •
-            Bank Net: ${formatINR(metrics.bankNet)} •
-            Variance: ${formatINR(metrics.variance)}
+          <div class="sub">Year: ${escapeHtml(yearFilter)} • Pay Yr: ${escapeHtml(paymentYearFilter)} • Status: ${escapeHtml(statusFilter)}</div>
+          <div class="cards">
+            <div class="card"><div class="card-lbl">Book Online Net</div><div class="card-val">${escapeHtml(formatINR(metrics.bookOnlineNet))}</div></div>
+            <div class="card"><div class="card-lbl">Bank CSV Net</div><div class="card-val">${escapeHtml(formatINR(metrics.bankNet))}</div></div>
+            <div class="card"><div class="card-lbl">Variance</div><div class="card-val">${escapeHtml(formatINR(metrics.variance))}</div></div>
+            <div class="card"><div class="card-lbl">Matched / Unmatched</div><div class="card-val">${metrics.matchedCount} / ${metrics.unmatchedBankCount}</div></div>
           </div>
+          ${issuesHtml}
           <table>
             <thead>
               <tr>
@@ -369,7 +507,7 @@ export default function BankReconciliationReport({
             <tbody>${bodyRows}</tbody>
           </table>
           <div class="footer">
-            <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
         </body>
@@ -393,12 +531,14 @@ export default function BankReconciliationReport({
           </div>
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
-              {isMarathi ? 'बँक रिकॉन्सिलिएशन (CSV Auto-Match)' : 'Bank Reconciliation (CSV Auto-Match)'}
+              {isMarathi
+                ? 'बँक रिकॉन्सिलिएशन (CSV Auto-Match + Dry-Run)'
+                : 'Bank Reconciliation (CSV Auto-Match + Dry-Run)'}
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
-                ? 'बँक स्टेटमेंट CSV अपलोड करा व Online नोंदींशी auto-match तपासा'
-                : 'Upload bank statement CSV to auto-match against society online entries'}
+                ? 'बँक CSV अपलोड करा, warnings तपासा व Online नोंदींशी match करा'
+                : 'Upload bank statement CSV, inspect dry-run warnings & match with ledger'}
             </p>
           </div>
         </div>
@@ -432,7 +572,10 @@ export default function BankReconciliationReport({
               </button>
               <button
                 type="button"
-                onClick={() => setBankRows([])}
+                onClick={() => {
+                  setBankRows([]);
+                  setDryRunIssues([]);
+                }}
                 className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
                 title="Clear Statement"
               >
@@ -504,6 +647,25 @@ export default function BankReconciliationReport({
         </div>
       </div>
 
+      {/* Dry-Run Diagnostics / Warnings Panel */}
+      {diagnostics.items.length > 0 && (
+        <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-extrabold text-amber-900">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>
+              {isMarathi
+                ? `Dry-Run तपासणी व चेतावणी (${fmtNum(diagnostics.items.length)})`
+                : `Dry-Run Warnings & Diagnostics (${diagnostics.items.length})`}
+            </span>
+          </div>
+          <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-amber-900">
+            {diagnostics.items.map((item, i) => (
+              <li key={`${i}-${item}`}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Filter bar */}
       {bankRows.length > 0 && (
         <div className="flex items-center justify-between gap-2">
@@ -548,6 +710,10 @@ export default function BankReconciliationReport({
             <tbody className="divide-y divide-slate-100">
               {visibleRows.map((b) => {
                 const matchedTx = b.matchedTxId ? ledgerById.get(String(b.matchedTxId)) : null;
+                const nearMissTx =
+                  !matchedTx && b.nearMissTxId ? ledgerById.get(String(b.nearMissTxId)) : null;
+                const hasIssue = Array.isArray(b.issues) && b.issues.length > 0;
+
                 return (
                   <tr key={b.bankId} className="hover:bg-slate-50/70">
                     <td className="px-3 py-2.5 whitespace-nowrap text-slate-700">
@@ -556,6 +722,16 @@ export default function BankReconciliationReport({
                     <td className="px-3 py-2.5 max-w-[260px]">
                       <div className="font-bold text-slate-900 truncate">{b.narration || '-'}</div>
                       {b.ref && <div className="text-[10px] text-slate-400">Ref: {b.ref}</div>}
+                      {hasIssue && (
+                        <div className="text-[10px] text-amber-700 font-semibold">
+                          {b.issues[0]}
+                        </div>
+                      )}
+                      {nearMissTx && (
+                        <div className="text-[10px] text-sky-700 font-semibold">
+                          Near-miss: Flat {nearMissTx.flat_no || '-'} • ₹{Number(nearMissTx.amount) || 0}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`px-3 py-2.5 text-right font-black tabular-nums whitespace-nowrap ${

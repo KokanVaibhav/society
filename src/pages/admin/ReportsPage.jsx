@@ -97,20 +97,33 @@ function normalizeKey(val = '') {
   return String(val || '').trim().toLowerCase();
 }
 
-async function fetchAllSocietyAccounts() {
+async function fetchAllChunked({
+  table,
+  select = '*',
+  orderBy,
+  tieBreaker = 'id',
+  ascending = false,
+  filterFn,
+}) {
   const allRows = [];
   let from = 0;
 
   while (from < MAX_FETCH_ROWS) {
     const to = from + FETCH_BATCH_SIZE - 1;
-    const { data, error } = await supabase
-      .from('society_accounts')
-      .select('*')
-      .or('status.is.null,status.neq.Deleted')
-      .order('date', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
+    let query = supabase.from(table).select(select);
 
+    if (typeof filterFn === 'function') {
+      query = filterFn(query);
+    }
+
+    if (orderBy) {
+      query = query.order(orderBy, { ascending });
+    }
+    if (tieBreaker && tieBreaker !== orderBy) {
+      query = query.order(tieBreaker, { ascending });
+    }
+
+    const { data, error } = await query.range(from, to);
     if (error) return { data: null, error };
 
     const chunk = Array.isArray(data) ? data : [];
@@ -121,6 +134,37 @@ async function fetchAllSocietyAccounts() {
   }
 
   return { data: allRows, error: null };
+}
+
+async function fetchAllSocietyAccounts() {
+  return fetchAllChunked({
+    table: 'society_accounts',
+    select: '*',
+    orderBy: 'date',
+    tieBreaker: 'id',
+    ascending: false,
+    filterFn: (q) => q.or('status.is.null,status.neq.Deleted'),
+  });
+}
+
+async function fetchAllRoomLeases() {
+  return fetchAllChunked({
+    table: 'room_leases',
+    select: '*',
+    orderBy: 'start_date',
+    tieBreaker: 'id',
+    ascending: false,
+  });
+}
+
+async function fetchAllInvestments() {
+  return fetchAllChunked({
+    table: 'investments',
+    select: '*',
+    orderBy: 'start_date',
+    tieBreaker: 'id',
+    ascending: false,
+  });
 }
 
 export default function ReportsPage() {
@@ -169,17 +213,9 @@ export default function ReportsPage() {
     setLoading(true);
     const [accRes, leaseRes, invRes, profileRes] = await Promise.all([
       fetchAllSocietyAccounts(),
-      supabase
-        .from('room_leases')
-        .select('*')
-        .order('start_date', { ascending: false }),
-      supabase
-        .from('investments')
-        .select('*')
-        .order('start_date', { ascending: false }),
-      supabase
-        .from('user_profiles')
-        .select('id, email, full_name'),
+      fetchAllRoomLeases(),
+      fetchAllInvestments(),
+      supabase.from('user_profiles').select('id, email, full_name'),
     ]);
     setLoading(false);
 
@@ -405,6 +441,7 @@ export default function ReportsPage() {
             records={records}
             yearFilter={yearFilter}
             paymentYearFilter={paymentYearFilter}
+            statusFilter={statusFilter}
             isMarathi={isMarathi}
             actorName={actorName}
             profilesByEmail={profilesByEmail}
@@ -426,6 +463,7 @@ export default function ReportsPage() {
             records={records}
             yearFilter={yearFilter}
             paymentYearFilter={paymentYearFilter}
+            statusFilter={statusFilter}
             allowedFlats={allowedFlats}
             viewAllFlats={viewAllFlats}
             activeFlat={activeFlat}

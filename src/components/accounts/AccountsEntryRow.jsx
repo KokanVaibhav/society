@@ -3,6 +3,7 @@ import React from 'react';
 import { CheckCircle2, Pencil, Trash2 } from 'lucide-react';
 import RequestedApprovalActions from './RequestedApprovalActions';
 import {
+  getAccountEndpointLabel,
   getRowPaymentYear,
   getRowYear,
   isCashMode,
@@ -38,6 +39,9 @@ export default function AccountsEntryRow({
   const paymentYear = getRowPaymentYear(row);
   const isCarryForwardPayYear = Boolean(entryYear && paymentYear && entryYear !== paymentYear);
 
+  const fromLabel = getAccountEndpointLabel(row?.from_account, { marathi: isMarathi });
+  const toLabel = getAccountEndpointLabel(row?.to_account, { marathi: isMarathi });
+
   const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
 
@@ -61,6 +65,21 @@ export default function AccountsEntryRow({
             {row.type}
           </span>
           <span className="font-extrabold text-slate-900">{toProperCase(row.category)}</span>
+          {isTransfer && (fromLabel || toLabel) && (
+            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-bold">
+              {fromLabel || '?'} → {toLabel || '?'}
+            </span>
+          )}
+          {!isTransfer && isIncome && !cash && toLabel && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 text-[10px] font-bold">
+              To: {toLabel}
+            </span>
+          )}
+          {!isTransfer && !isIncome && !cash && fromLabel && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 text-[10px] font-bold">
+              From: {fromLabel}
+            </span>
+          )}
           {row.flat_no && (
             <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
               {isMarathi ? `फ्लॅट ${fmtNum(row.flat_no)}` : `Flat ${row.flat_no}`}

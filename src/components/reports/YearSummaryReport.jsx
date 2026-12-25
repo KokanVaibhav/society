@@ -14,16 +14,36 @@ function isTransferRow(row) {
   const t = String(row?.type || '').trim().toLowerCase();
   if (t === 'transfer' || t === 'contra') return true;
   const m = String(row?.mode || '').trim().toLowerCase();
-  return m === 'cash to bank' || m === 'cash_to_bank' || m === 'bank to cash' || m === 'bank_to_cash';
+  return (
+    m === 'cash to bank' ||
+    m === 'cash_to_bank' ||
+    m === 'bank to cash' ||
+    m === 'bank_to_cash'
+  );
 }
 
 function normalizeCode(val = '') {
   return String(val || '').trim().toUpperCase();
 }
 
+function getStrictColumnYear(row, field) {
+  const val = row?.[field];
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
+}
+
+function escapeHtml(val = '') {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export default function YearSummaryReport({
   records = [],
   yearFilter = 'ALL',
+  paymentYearFilter = 'ALL',
   statusFilter = 'ALL',
   isMarathi = false,
   actorName = 'Admin',
@@ -40,15 +60,26 @@ export default function YearSummaryReport({
     const map = new Map();
 
     (Array.isArray(records) ? records : []).forEach((r) => {
-      if (r?.status === 'Deleted') return;
-      if (statusFilter !== 'ALL' && r?.status !== statusFilter) return;
+      if (!r || r.status === 'Deleted') return;
+      if (statusFilter !== 'ALL' && r.status !== statusFilter) return;
 
-      const yr = String(r?.year || r?.payment_year || 'Unknown').trim();
-      if (yearFilter !== 'ALL' && yr !== String(yearFilter)) return;
+      const rowYear = getStrictColumnYear(r, 'year');
+      const rowPayYear = getStrictColumnYear(r, 'payment_year');
 
-      if (!map.has(yr)) {
-        map.set(yr, {
-          year: yr,
+      // Strict AND combination on year & payment_year columns (no date fallback)
+      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter).trim()) return;
+      if (
+        paymentYearFilter !== 'ALL' &&
+        rowPayYear !== String(paymentYearFilter).trim()
+      ) {
+        return;
+      }
+
+      const groupKey = rowYear || 'Unknown';
+
+      if (!map.has(groupKey)) {
+        map.set(groupKey, {
+          year: groupKey,
           incomeCash: 0,
           incomeOnline: 0,
           expenseCash: 0,
@@ -61,7 +92,7 @@ export default function YearSummaryReport({
         });
       }
 
-      const row = map.get(yr);
+      const row = map.get(groupKey);
       const amt = Number(r?.amount) || 0;
       row.txCount += 1;
       row.transactions.push(r);
@@ -98,9 +129,11 @@ export default function YearSummaryReport({
         const onlineNet = r.incomeOnline - r.expenseOnline;
         return {
           ...r,
-          transactions: r.transactions.sort((a, b) =>
-            String(b?.date || '').localeCompare(String(a?.date || ''))
-          ),
+          transactions: r.transactions.sort((a, b) => {
+            const dCmp = String(b?.date || '').localeCompare(String(a?.date || ''));
+            if (dCmp !== 0) return dCmp;
+            return String(b?.id || '').localeCompare(String(a?.id || ''));
+          }),
           incomeTotal,
           expenseTotal,
           cashNet,
@@ -108,8 +141,13 @@ export default function YearSummaryReport({
           netBalance: incomeTotal - expenseTotal,
         };
       })
-      .sort((a, b) => Number(b.year) - Number(a.year));
-  }, [records, yearFilter, statusFilter]);
+      .sort((a, b) => {
+        const numA = Number(a.year);
+        const numB = Number(b.year);
+        if (Number.isFinite(numA) && Number.isFinite(numB)) return numB - numA;
+        return String(b.year).localeCompare(String(a.year));
+      });
+  }, [records, yearFilter, paymentYearFilter, statusFilter]);
 
   const selectedYearRow = useMemo(
     () => yearRows.find((r) => r.year === selectedYear) || null,
@@ -154,6 +192,7 @@ export default function YearSummaryReport({
         expenseOnline: acc.expenseOnline + r.expenseOnline,
         incomeTotal: acc.incomeTotal + r.incomeTotal,
         expenseTotal: acc.expenseTotal + r.expenseTotal,
+        transferTotal: acc.transferTotal + r.transferTotal,
         netBalance: acc.netBalance + r.netBalance,
         pendingTotal: acc.pendingTotal + r.pendingTotal,
       }),
@@ -164,6 +203,7 @@ export default function YearSummaryReport({
         expenseOnline: 0,
         incomeTotal: 0,
         expenseTotal: 0,
+        transferTotal: 0,
         netBalance: 0,
         pendingTotal: 0,
       }
@@ -195,29 +235,7 @@ export default function YearSummaryReport({
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
-  const handleExportModalExcel = () => {
-    if (!selectedYearRow || filteredModalTransactions.length === 0) {
-      showWarning(isMarathi ? 'एक्सपोर्टसाठी नोंदी नाहीत' : 'No transactions to export');
-      return;
-    }
-    const rows = filteredModalTransactions.map((tx) => ({
-      Year: selectedYearRow.year,
-      Date: tx.date || '',
-      Invoice_No: normalizeCode(tx.invoice_no),
-      Transaction_Ref: normalizeCode(tx.transaction_ref),
-      Type: tx.type || '',
-      Category: tx.category || '',
-      Flat_No: tx.flat_no || '',
-      Mode: tx.mode || '',
-      Status: tx.status || '',
-      Amount: Number(tx.amount) || 0,
-      Description: tx.description || '',
-    }));
-    const ok = exportRowsToExcelCsv(rows, `year-${selectedYearRow.year}-transactions`);
-    if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
-  };
-
-  const openPrintWindow = (rowsToPrint, title, subtitle) => {
+  const openPrintWindow = (rowsToPrint, title, subtitle, summaryTotals = totals) => {
     const win = window.open('', '_blank', 'width=980,height=740');
     if (!win) return;
     const stamp = formatReportTimestamp();
@@ -226,15 +244,15 @@ export default function YearSummaryReport({
       .map(
         (r) => `
           <tr>
-            <td>${r.year}</td>
-            <td style="text-align:center;">${r.txCount}</td>
-            <td style="text-align:right;">${formatINR(r.incomeCash)}</td>
-            <td style="text-align:right;">${formatINR(r.incomeOnline)}</td>
-            <td style="text-align:right;">${formatINR(r.expenseCash)}</td>
-            <td style="text-align:right;">${formatINR(r.expenseOnline)}</td>
-            <td style="text-align:right;">${formatINR(r.transferTotal)}</td>
-            <td style="text-align:right; font-weight:700;">${formatINR(r.netBalance)}</td>
-            <td style="text-align:right;">${formatINR(r.pendingTotal)}</td>
+            <td>${escapeHtml(r.year)}</td>
+            <td style="text-align:center;">${escapeHtml(r.txCount)}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.incomeCash))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.incomeOnline))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.expenseCash))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.expenseOnline))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.transferTotal))}</td>
+            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.netBalance))}</td>
+            <td style="text-align:right;">${escapeHtml(formatINR(r.pendingTotal))}</td>
           </tr>
         `
       )
@@ -245,21 +263,49 @@ export default function YearSummaryReport({
       <html lang="mr">
         <head>
           <meta charset="utf-8" />
-          <title>${title}</title>
+          <title>${escapeHtml(title)}</title>
           <style>
             @page { size: A4 landscape; margin: 10mm; }
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-            .sub { font-size:11px; color:#475569; margin-bottom:12px; }
+            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
+            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
             table { width:100%; border-collapse:collapse; font-size:11px; }
             th, td { border:1px solid #cbd5e1; padding:6px; }
             th { background:#f1f5f9; text-align:left; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
             .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
           </style>
         </head>
         <body>
-          <h2>${title}</h2>
-          <div class="sub">${subtitle}</div>
+          <h2>${escapeHtml(title)}</h2>
+          <div class="sub">${escapeHtml(subtitle)}</div>
+          <div class="cards">
+            <div class="card">
+              <div class="card-lbl">Total Income</div>
+              <div class="card-val">${escapeHtml(formatINR(summaryTotals.incomeTotal))}</div>
+              <div class="card-sub">Cash: ${escapeHtml(formatINR(summaryTotals.incomeCash))} • Online: ${escapeHtml(formatINR(summaryTotals.incomeOnline))}</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Total Expense</div>
+              <div class="card-val">${escapeHtml(formatINR(summaryTotals.expenseTotal))}</div>
+              <div class="card-sub">Cash: ${escapeHtml(formatINR(summaryTotals.expenseCash))} • Online: ${escapeHtml(formatINR(summaryTotals.expenseOnline))}</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Net Balance</div>
+              <div class="card-val">${escapeHtml(formatINR(summaryTotals.netBalance))}</div>
+              <div class="card-sub">Income minus Expense</div>
+            </div>
+            <div class="card">
+              <div class="card-lbl">Pending Dues</div>
+              <div class="card-val">${escapeHtml(formatINR(summaryTotals.pendingTotal))}</div>
+              <div class="card-sub">Unpaid / awaiting</div>
+            </div>
+          </div>
           <table>
             <thead>
               <tr>
@@ -277,7 +323,7 @@ export default function YearSummaryReport({
             <tbody>${bodyRows}</tbody>
           </table>
           <div class="footer">
-            <span>Date &amp; Time: ${stamp} • Printed by: ${actorName}</span>
+            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
             <span>Kokan Vaibhav Digital Society</span>
           </div>
         </body>
@@ -300,14 +346,16 @@ export default function YearSummaryReport({
       .map(
         (tx) => `
           <tr>
-            <td>${tx.date || '-'}</td>
-            <td>${normalizeCode(tx.invoice_no) || '-'}</td>
-            <td>${normalizeCode(tx.transaction_ref) || '-'}</td>
-            <td>${tx.type || '-'}</td>
-            <td>${tx.category || '-'}${tx.flat_no ? ` (Flat ${tx.flat_no})` : ''}</td>
-            <td>${tx.mode || '-'}</td>
-            <td>${tx.status || '-'}</td>
-            <td style="text-align:right; font-weight:700;">${formatINR(tx.amount)}</td>
+            <td>${escapeHtml(tx.date || '-')}</td>
+            <td style="text-align:center;">${escapeHtml(getStrictColumnYear(tx, 'year') || '-')}</td>
+            <td style="text-align:center;">${escapeHtml(getStrictColumnYear(tx, 'payment_year') || '-')}</td>
+            <td>${escapeHtml(normalizeCode(tx.invoice_no) || '-')}</td>
+            <td>${escapeHtml(normalizeCode(tx.transaction_ref) || '-')}</td>
+            <td>${escapeHtml(tx.type || '-')}</td>
+            <td>${escapeHtml(tx.category || '-')}${tx.flat_no ? ` (Flat ${escapeHtml(tx.flat_no)})` : ''}</td>
+            <td>${escapeHtml(tx.mode || '-')}</td>
+            <td>${escapeHtml(tx.status || '-')}</td>
+            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(tx.amount))}</td>
           </tr>
         `
       )
@@ -318,24 +366,36 @@ export default function YearSummaryReport({
       <html lang="mr">
         <head>
           <meta charset="utf-8" />
-          <title>Year ${selectedYearRow.year} Transactions</title>
+          <title>Year ${escapeHtml(selectedYearRow.year)} Transactions</title>
           <style>
             @page { size: A4 portrait; margin: 12mm; }
             body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
             h2 { margin:0 0 4px; color:#1e3a8a; font-size:17px; }
             .sub { font-size:11px; color:#475569; margin-bottom:10px; }
+            .cards { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:10px; }
+            .card { border:1px solid #cbd5e1; border-radius:8px; padding:6px 8px; background:#f8fafc; }
+            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
+            .card-val { font-size:12px; font-weight:900; color:#0f172a; margin-top:2px; }
             table { width:100%; border-collapse:collapse; font-size:10px; }
             th, td { border:1px solid #cbd5e1; padding:5px 6px; }
             th { background:#f1f5f9; text-align:left; }
+            tr { break-inside:avoid; page-break-inside:avoid; }
           </style>
         </head>
         <body>
-          <h2>Year ${selectedYearRow.year} — Transactions Statement</h2>
-          <div class="sub">Net: ${formatINR(selectedYearRow.netBalance)} • Filter: ${modeTab} / ${typeChip} • Printed by: ${actorName} (${stamp})</div>
+          <h2>Year ${escapeHtml(selectedYearRow.year)} — Transactions Statement</h2>
+          <div class="sub">Pay Yr: ${escapeHtml(paymentYearFilter)} • Filter: ${escapeHtml(modeTab)} / ${escapeHtml(typeChip)} • Printed by: ${escapeHtml(actorName)} (${escapeHtml(stamp)})</div>
+          <div class="cards">
+            <div class="card"><div class="card-lbl">Income</div><div class="card-val">${escapeHtml(formatINR(selectedYearRow.incomeTotal))}</div></div>
+            <div class="card"><div class="card-lbl">Expense</div><div class="card-val">${escapeHtml(formatINR(selectedYearRow.expenseTotal))}</div></div>
+            <div class="card"><div class="card-lbl">Net Balance</div><div class="card-val">${escapeHtml(formatINR(selectedYearRow.netBalance))}</div></div>
+          </div>
           <table>
             <thead>
               <tr>
                 <th>Date</th>
+                <th style="text-align:center;">Year</th>
+                <th style="text-align:center;">Pay Yr</th>
                 <th>INV</th>
                 <th>Txn Ref</th>
                 <th>Type</th>
@@ -393,7 +453,8 @@ export default function YearSummaryReport({
               openPrintWindow(
                 yearRows,
                 'कोकण वैभव चाळ कमिटी — Year-wise Cash & Online Report',
-                `Scope: Year=${yearFilter} • Status=${statusFilter}`
+                `Scope: Year=${yearFilter} • Pay Yr=${paymentYearFilter} • Status=${statusFilter}`,
+                totals
               )
             }
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold cursor-pointer"
@@ -494,29 +555,29 @@ export default function YearSummaryReport({
                   <td className="px-3 py-2.5 text-center text-slate-600 tabular-nums">
                     {fmtNum(r.txCount)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
                     {fmtAmt(r.incomeCash)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
                     {fmtAmt(r.incomeOnline)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-rose-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-rose-700 font-bold tabular-nums">
                     {fmtAmt(r.expenseCash)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-rose-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-rose-700 font-bold tabular-nums">
                     {fmtAmt(r.expenseOnline)}
                   </td>
                   <td
-                    className={`px-3 py-2.5 text-right font-black tabular-nums ${
+                    className={`px-3.5 py-2.5 text-right font-black tabular-nums ${
                       r.netBalance >= 0 ? 'text-indigo-700' : 'text-rose-700'
                     }`}
                   >
                     {fmtAmt(r.netBalance)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-amber-700 font-bold tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right text-amber-700 font-bold tabular-nums">
                     {fmtAmt(r.pendingTotal)}
                   </td>
-                  <td className="px-3 py-2.5 text-center">
+                  <td className="px-3.5 py-2.5 text-center">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-bold">
                       <Eye className="w-3 h-3" />
                       {fmtNum(r.transactions.length)}
@@ -676,6 +737,7 @@ export default function YearSummaryReport({
                 <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
                   <tr>
                     <th className="py-2 px-2">Date</th>
+                    <th className="py-2 px-2 text-center">Yr / Pay</th>
                     <th className="py-2 px-2">INV / Ref</th>
                     <th className="py-2 px-2">Type</th>
                     <th className="py-2 px-2">Category / Flat</th>
@@ -687,7 +749,7 @@ export default function YearSummaryReport({
                 <tbody className="divide-y divide-slate-100">
                   {filteredModalTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="p-4 text-center text-slate-400">
+                      <td colSpan={8} className="p-4 text-center text-slate-400">
                         {isMarathi ? 'या फिल्टरमध्ये नोंदी नाहीत.' : 'No transactions in this filter.'}
                       </td>
                     </tr>
@@ -697,10 +759,15 @@ export default function YearSummaryReport({
                       const isIncome = tx?.type === 'Income';
                       const invStr = normalizeCode(tx?.invoice_no);
                       const refStr = normalizeCode(tx?.transaction_ref);
+                      const yrStr = getStrictColumnYear(tx, 'year');
+                      const payStr = getStrictColumnYear(tx, 'payment_year');
 
                       return (
                         <tr key={tx.id || `${tx.date}-${tx.invoice_no}-${tx.amount}`}>
                           <td className="py-1.5 px-2 whitespace-nowrap">{tx.date || '-'}</td>
+                          <td className="py-1.5 px-2 whitespace-nowrap text-center text-slate-600 tabular-nums">
+                            {yrStr || '-'} / {payStr || '-'}
+                          </td>
                           <td className="py-1.5 px-2 whitespace-nowrap font-mono font-bold text-slate-700">
                             {invStr || '-'}
                             {refStr ? ` • ${refStr}` : ''}

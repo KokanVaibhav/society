@@ -22,16 +22,20 @@ import {
   PAGE_SIZE,
   SOCIETY_ROOMS_88,
   buildEmptyEntryForm,
+  computeAccountsSummary,
+  fetchAllSocietyAccounts,
   getRowPaymentYear,
   getRowYear,
   getSystemYear,
   getTodayIso,
+  isBankToBankMode,
   isCashMode,
   isOnlineMode,
   isTransferMode,
   normalizeFlatToken,
   normalizeInvoiceNo,
   normalizeKey,
+  normalizeTransactionRef,
   toProperCase,
 } from '../../utils/accountsHelpers';
 import AccountsSummaryCards from '../../components/accounts/AccountsSummaryCards';
@@ -40,36 +44,11 @@ import AccountsEntryRow from '../../components/accounts/AccountsEntryRow';
 import AccountEntryModal from '../../components/accounts/AccountEntryModal';
 import BulkFeeModal from '../../components/accounts/BulkFeeModal';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
-import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
+import { buildAccountsPrintHtml, exportRowsToExcelCsv } from '../../utils/reportExportUtils';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 
-const FETCH_BATCH_SIZE = 1000;
-const MAX_FETCH_ROWS = 50000;
-
-async function fetchAllSocietyAccounts() {
-  const allRows = [];
-  let from = 0;
-
-  while (from < MAX_FETCH_ROWS) {
-    const to = from + FETCH_BATCH_SIZE - 1;
-    const { data, error } = await supabase
-      .from('society_accounts')
-      .select('*')
-      .or('status.is.null,status.neq.Deleted')
-      .order('date', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
-
-    if (error) return { data: null, error };
-
-    const chunk = Array.isArray(data) ? data : [];
-    allRows.push(...chunk);
-
-    if (chunk.length < FETCH_BATCH_SIZE) break;
-    from += FETCH_BATCH_SIZE;
-  }
-
-  return { data: allRows, error: null };
+function normalizeEndpointCode(val) {
+  return String(val || '').trim().toUpperCase();
 }
 
 export default function AccountsPage() {
@@ -98,6 +77,7 @@ export default function AccountsPage() {
   const [modeBucket, setModeBucket] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [accountFilter, setAccountFilter] = useState('ALL');
   const [yearFilter, setYearFilter] = useState(() => String(getSystemYear()));
   const [paymentYearFilter, setPaymentYearFilter] = useState('ALL');
   const [userFilter, setUserFilter] = useState('ALL');
@@ -259,11 +239,21 @@ export default function AccountsPage() {
     const flatQueryMatch = rawQ.match(/^(?:flat|rm|room|unit|खोली|फ्लॅट)\s*#?\s*([a-z0-9-]+)$/i);
     const exactFlatSearch = flatQueryMatch ? normalizeFlatToken(flatQueryMatch[1]) : '';
     const selectedFlatNorm = flatFilter !== 'ALL' ? normalizeFlatToken(flatFilter) : '';
+    const selectedAccount = normalizeEndpointCode(accountFilter);
 
     return entries.filter((item) => {
       if (typeFilter !== 'ALL' && item.type !== typeFilter) return false;
       if (categoryFilter !== 'ALL' && String(item.category || '') !== categoryFilter) return false;
       if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+
+      if (selectedAccount && selectedAccount !== 'ALL') {
+        const fromAcc = normalizeEndpointCode(item.from_account);
+        const toAcc = normalizeEndpointCode(item.to_account);
+        const modeMatchesCash = selectedAccount === 'CASH' && isCashMode(item.mode);
+        if (fromAcc !== selectedAccount && toAcc !== selectedAccount && !modeMatchesCash) {
+          return false;
+        }
+      }
 
       if (yearFilter !== 'ALL' && getRowYear(item) !== String(yearFilter)) return false;
       if (paymentYearFilter !== 'ALL' && getRowPaymentYear(item) !== String(paymentYearFilter)) {
@@ -283,7 +273,9 @@ export default function AccountsPage() {
       }
 
       if (modeBucket === 'CASH' && !isCashMode(item.mode)) return false;
-      if (modeBucket === 'ONLINE' && !isOnlineMode(item.mode)) return false;
+      if (modeBucket === 'ONLINE' && !isOnlineMode(item.mode) && !isBankToBankMode(item.mode)) {
+        return false;
+      }
 
       if (!rawQ) return true;
       if (exactFlatSearch) return itemFlatNorm === exactFlatSearch;
@@ -293,6 +285,8 @@ export default function AccountsPage() {
         String(item.invoice_no || '').toLowerCase().includes(rawQ) ||
         String(item.transaction_ref || '').toLowerCase().includes(rawQ) ||
         String(item.category || '').toLowerCase().includes(rawQ) ||
+        String(item.from_account || '').toLowerCase().includes(rawQ) ||
+        String(item.to_account || '').toLowerCase().includes(rawQ) ||
         itemFlatNorm === rawQ ||
         String(item.mode || '').toLowerCase().includes(rawQ) ||
         String(item.status || '').toLowerCase().includes(rawQ) ||
@@ -310,6 +304,7 @@ export default function AccountsPage() {
     modeBucket,
     categoryFilter,
     statusFilter,
+    accountFilter,
     yearFilter,
     paymentYearFilter,
     userFilter,
@@ -318,42 +313,26 @@ export default function AccountsPage() {
   ]);
 
   const summary = useMemo(() => {
-    const acc = {
-      incomeTotal: 0,
-      incomeCash: 0,
-      incomeOnline: 0,
-      expenseTotal: 0,
-      expenseCash: 0,
-      expenseOnline: 0,
-      pendingTotal: 0,
-      pendingCash: 0,
-      pendingOnline: 0,
-    };
+    const base = computeAccountsSummary(filteredEntries);
+    let transferBankToInvestment = 0;
+    let transferInvestmentToBank = 0;
 
     filteredEntries.forEach((row) => {
-      if (String(row.type || '').toLowerCase() === 'transfer' || isTransferMode(row.mode)) return;
-      const amt = Number(row.amount) || 0;
-      const cash = isCashMode(row.mode);
-      const online = isOnlineMode(row.mode);
-
-      if (row.type === 'Income') {
-        acc.incomeTotal += amt;
-        if (cash) acc.incomeCash += amt;
-        else if (online) acc.incomeOnline += amt;
-      }
-      if (row.type === 'Expense') {
-        acc.expenseTotal += amt;
-        if (cash) acc.expenseCash += amt;
-        else if (online) acc.expenseOnline += amt;
-      }
-      if (row.status === 'Pending' || row.status === 'Requested') {
-        acc.pendingTotal += amt;
-        if (cash) acc.pendingCash += amt;
-        else if (online) acc.pendingOnline += amt;
-      }
+      const isTransfer =
+        String(row?.type || '').toLowerCase() === 'transfer' || isTransferMode(row?.mode);
+      if (!isTransfer) return;
+      const amt = Number(row?.amount) || 0;
+      const fromAcc = normalizeEndpointCode(row?.from_account);
+      const toAcc = normalizeEndpointCode(row?.to_account);
+      if (toAcc === 'INVESTMENT_FD') transferBankToInvestment += amt;
+      else if (fromAcc === 'INVESTMENT_FD') transferInvestmentToBank += amt;
     });
 
-    return acc;
+    return {
+      ...base,
+      transferBankToInvestment,
+      transferInvestmentToBank,
+    };
   }, [filteredEntries]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
@@ -373,6 +352,7 @@ export default function AccountsPage() {
     modeBucket,
     categoryFilter,
     statusFilter,
+    accountFilter,
     yearFilter,
     paymentYearFilter,
     userFilter,
@@ -384,6 +364,19 @@ export default function AccountsPage() {
       setYearFilter('ALL');
       setPaymentYearFilter('ALL');
     }
+  };
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setFlatFilter('ALL');
+    setCategoryFilter('ALL');
+    setUserFilter('ALL');
+    setAccountFilter('ALL');
+    setModeBucket('ALL');
+    setTypeFilter('ALL');
+    setStatusFilter('ALL');
+    setYearFilter(String(getSystemYear()));
+    setPaymentYearFilter('ALL');
   };
 
   const handleExportExcel = () => {
@@ -398,9 +391,11 @@ export default function AccountsPage() {
       Payment_Year: getRowPaymentYear(r),
       Flat_No: r.flat_no || '',
       Invoice_No: normalizeInvoiceNo(r.invoice_no),
-      Transaction_Ref: normalizeInvoiceNo(r.transaction_ref),
+      Transaction_Ref: normalizeTransactionRef(r.transaction_ref),
       Type: r.type || '',
       Category: r.category || '',
+      From_Account: r.from_account || '',
+      To_Account: r.to_account || '',
       Mode: r.mode || '',
       Status: r.status || '',
       Amount: Number(r.amount) || 0,
@@ -413,130 +408,47 @@ export default function AccountsPage() {
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
- const escapeHtml = (val = '') =>
-  String(val)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  const handleExportPdf = () => {
+    if (filteredEntries.length === 0) {
+      showWarning(isMarathi ? 'प्रिंटसाठी डेटा नाही' : 'No entries to print');
+      return;
+    }
 
-const handleExportPdf = () => {
-  if (filteredEntries.length === 0) {
-    showWarning(isMarathi ? 'प्रिंटसाठी डेटा नाही' : 'No entries to print');
-    return;
-  }
+    const win = window.open('', '_blank', 'width=1080,height=760');
+    if (!win) return;
 
-  const win = window.open('', '_blank', 'width=1080,height=760');
-  if (!win) return;
+    const scopeText = [
+      `Flat: ${flatFilter}`,
+      `Account: ${accountFilter}`,
+      `Year: ${yearFilter}`,
+      `Pay Yr: ${paymentYearFilter}`,
+      `Type: ${typeFilter}`,
+      `Status: ${statusFilter}`,
+      `Mode: ${modeBucket}`,
+    ].join(' • ');
 
-  const stamp = formatReportTimestamp();
-  const scopeText = [
-    `Flat: ${flatFilter}`,
-    `Year: ${yearFilter}`,
-    `Pay Yr: ${paymentYearFilter}`,
-    `Type: ${typeFilter}`,
-    `Status: ${statusFilter}`,
-    `Mode: ${modeBucket}`,
-  ].join(' • ');
+    const html = buildAccountsPrintHtml({
+      rows: filteredEntries,
+      summary,
+      scopeText,
+      actorEmail,
+      formatINR,
+      toProperCase,
+      normalizeInvoiceNo,
+      normalizeTransactionRef,
+      getRowYear,
+      getRowPaymentYear,
+      isTransferMode,
+    });
 
-  const bodyRows = filteredEntries
-    .map((r) => {
-      const isTransfer =
-        String(r.type || '').toLowerCase() === 'transfer' || isTransferMode(r.mode);
-      const isIncome = r.type === 'Income';
-      const prefix = isTransfer ? '⇄ ' : isIncome ? '+ ' : '- ';
-      const desc = toProperCase(r.description || '');
-      const note = toProperCase(r.note || '');
-      const detailParts = [];
-      if (desc) detailParts.push(escapeHtml(desc));
-      if (note) detailParts.push(`<strong>Note:</strong> ${escapeHtml(note)}`);
-      const detailsHtml =
-        detailParts.length > 0
-          ? `<div class="tx-sub">${detailParts.join(' • ')}</div>`
-          : '';
-
-      return `
-        <tr>
-          <td>${escapeHtml(r.date || '-')}</td>
-          <td style="text-align:center;">${escapeHtml(getRowYear(r) || '-')}</td>
-          <td style="text-align:center;">${escapeHtml(getRowPaymentYear(r) || '-')}</td>
-          <td>${r.flat_no ? `Flat ${escapeHtml(r.flat_no)}` : '-'}</td>
-          <td>${escapeHtml(normalizeInvoiceNo(r.invoice_no) || '-')}</td>
-          <td>${escapeHtml(normalizeInvoiceNo(r.transaction_ref) || '-')}</td>
-          <td>${escapeHtml(r.type || '-')}</td>
-          <td>
-            <div>${escapeHtml(toProperCase(r.category || '-'))}</div>
-            ${detailsHtml}
-          </td>
-          <td>${escapeHtml(r.mode || '-')}</td>
-          <td>${escapeHtml(r.status || '-')}</td>
-          <td style="text-align:right; font-weight:700;">${prefix}${escapeHtml(formatINR(r.amount))}</td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  win.document.write(`
-    <!doctype html>
-    <html lang="mr">
-      <head>
-        <meta charset="utf-8" />
-        <title>Accounts Statement</title>
-        <style>
-          @page { size: A4 landscape; margin: 10mm; }
-          body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
-          h2 { margin:0 0 2px; color:#1e3a8a; font-size:17px; }
-          .sub { font-size:10.5px; color:#475569; margin-bottom:8px; }
-          .kpis { display:flex; gap:14px; font-size:11px; margin-bottom:10px; font-weight:700; }
-          table { width:100%; border-collapse:collapse; font-size:9.5px; }
-          th, td { border:1px solid #cbd5e1; padding:4px 5px; vertical-align:top; }
-          th { background:#f1f5f9; text-align:left; }
-          tr { break-inside:avoid; page-break-inside:avoid; }
-          .tx-sub { margin-top:2px; font-size:8.5px; color:#475569; line-height:1.35; word-break:break-word; }
-          .footer { margin-top:10px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
-        </style>
-      </head>
-      <body>
-        <h2>कोकण वैभव चाळ कमिटी — Accounts Statement</h2>
-        <div class="sub">${escapeHtml(scopeText)} • Rows: ${filteredEntries.length}</div>
-        <div class="kpis">
-          <span>Income: ${escapeHtml(formatINR(summary.incomeTotal))}</span>
-          <span>Expense: ${escapeHtml(formatINR(summary.expenseTotal))}</span>
-          <span>Pending: ${escapeHtml(formatINR(summary.pendingTotal))}</span>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th style="text-align:center;">Year</th>
-              <th style="text-align:center;">Pay Yr</th>
-              <th>Flat</th>
-              <th>INV</th>
-              <th>Ref</th>
-              <th>Type</th>
-              <th>Category / Description / Note</th>
-              <th>Mode</th>
-              <th>Status</th>
-              <th style="text-align:right;">Amount</th>
-            </tr>
-          </thead>
-          <tbody>${bodyRows}</tbody>
-        </table>
-        <div class="footer">
-          <span>Generated: ${escapeHtml(stamp)} • By: ${escapeHtml(actorEmail)}</span>
-          <span>Kokan Vaibhav Digital Society</span>
-        </div>
-      </body>
-    </html>
-  `);
-  win.document.close();
-  win.focus();
-  setTimeout(() => {
-    win.print();
-    win.close();
-  }, 300);
-};
-
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => {
+      win.print();
+      win.close();
+    }, 300);
+  };
 
   const handleOpenCreate = () => {
     if (!canEditAccounts) return;
@@ -555,12 +467,14 @@ const handleExportPdf = () => {
     setEntryFormInitial({
       id: row.id,
       invoice_no: normalizeInvoiceNo(row.invoice_no || ''),
-      transaction_ref: normalizeInvoiceNo(row.transaction_ref || ''),
+      transaction_ref: normalizeTransactionRef(row.transaction_ref || ''),
       year: String(row.year || sysYr),
       payment_year: isSuperadmin ? String(row.payment_year || sysYr) : sysYr,
       type: row.type || 'Income',
       category: row.category || 'Annual Fee',
       flat_no: row.flat_no || '',
+      from_account: row.from_account || '',
+      to_account: row.to_account || '',
       amount: row.amount != null ? String(row.amount) : '',
       date: row.date ? String(row.date).slice(0, 10) : getTodayIso(),
       status: row.status || 'Paid',
@@ -748,6 +662,7 @@ const handleExportPdf = () => {
         flatFilter={flatFilter}
         categoryFilter={categoryFilter}
         userFilter={userFilter}
+        accountFilter={accountFilter}
         modeBucket={modeBucket}
         typeFilter={typeFilter}
         statusFilter={statusFilter}
@@ -763,11 +678,13 @@ const handleExportPdf = () => {
         onFlatChange={handleFlatFilterChange}
         onCategoryChange={setCategoryFilter}
         onUserChange={setUserFilter}
+        onAccountChange={setAccountFilter}
         onModeBucketChange={setModeBucket}
         onTypeChange={setTypeFilter}
         onStatusChange={setStatusFilter}
         onYearChange={setYearFilter}
         onPaymentYearChange={setPaymentYearFilter}
+        onResetFilters={handleResetFilters}
       />
 
       {/* Entries List */}
