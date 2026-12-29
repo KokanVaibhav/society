@@ -44,8 +44,8 @@ const REPORT_TABS = [
     key: 'BANK_RECO',
     mr: 'Bank Reco',
     en: 'Bank Reco',
-    subMr: 'बँक स्टेटमेंट CSV अपलोड करा व Online नोंदींशी auto-match तपासा',
-    subEn: 'Upload bank statement CSV to auto-match against society online entries',
+    subMr: 'बँक स्टेटमेंट Excel/CSV अपलोड करा, बँकनिहाय Tally व Online match तपासा',
+    subEn: 'Upload bank statement Excel/CSV, inspect bank-wise tally & auto-match entries',
     icon: Landmark,
   },
   {
@@ -167,6 +167,16 @@ async function fetchAllInvestments() {
   });
 }
 
+async function fetchAllOpeningBalances() {
+  return fetchAllChunked({
+    table: 'opening_balances',
+    select: '*',
+    orderBy: 'fiscal_year',
+    tieBreaker: 'id',
+    ascending: false,
+  });
+}
+
 export default function ReportsPage() {
   const { user, profile, activeRole, activeFlat, viewAllFlats, flats } = useAuth();
   const { isMarathi } = useLanguage();
@@ -175,13 +185,16 @@ export default function ReportsPage() {
   const reportContainerRef = useRef(null);
 
   const [activeTab, setActiveTab] = useState(readStoredReportTab);
-  const [yearFilter, setYearFilter] = useState(getCurrentYearStr);
-  const [paymentYearFilter, setPaymentYearFilter] = useState('ALL');
+  // Default: ALL entry years so arrears collected in current payment year are not hidden
+  const [yearFilter, setYearFilter] = useState('ALL');
+  // Default: current payment year (e.g. 2026)
+  const [paymentYearFilter, setPaymentYearFilter] = useState(getCurrentYearStr);
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   const [records, setRecords] = useState([]);
   const [leases, setLeases] = useState([]);
   const [investments, setInvestments] = useState([]);
+  const [openingRows, setOpeningRows] = useState([]);
   const [profilesByEmail, setProfilesByEmail] = useState({});
   const [profilesById, setProfilesById] = useState({});
   const [loading, setLoading] = useState(false);
@@ -211,10 +224,11 @@ export default function ReportsPage() {
 
   const loadReportsData = useCallback(async () => {
     setLoading(true);
-    const [accRes, leaseRes, invRes, profileRes] = await Promise.all([
+    const [accRes, leaseRes, invRes, openingRes, profileRes] = await Promise.all([
       fetchAllSocietyAccounts(),
       fetchAllRoomLeases(),
       fetchAllInvestments(),
+      fetchAllOpeningBalances(),
       supabase.from('user_profiles').select('id, email, full_name'),
     ]);
     setLoading(false);
@@ -230,6 +244,7 @@ export default function ReportsPage() {
 
     setLeases(leaseRes.error || !Array.isArray(leaseRes.data) ? [] : leaseRes.data);
     setInvestments(invRes.error || !Array.isArray(invRes.data) ? [] : invRes.data);
+    setOpeningRows(openingRes.error || !Array.isArray(openingRes.data) ? [] : openingRes.data);
 
     if (!profileRes.error && Array.isArray(profileRes.data)) {
       const byEmail = {};
@@ -288,6 +303,8 @@ export default function ReportsPage() {
     );
     match?.click();
   };
+
+  const hideDuplicateReportHeader = activeTab !== 'BANK_RECO';
 
   return (
     <div className="space-y-2 text-xs">
@@ -408,11 +425,14 @@ export default function ReportsPage() {
       {/* Active Report Body */}
       <div
         ref={reportContainerRef}
-        className="reports-body [&>div>div:first-child]:hidden [&>div>.grid>div]:py-2 [&>div>.grid>div]:px-3"
+        className={`reports-body [&>div>.grid>div]:py-2 [&>div>.grid>div]:px-3 ${
+          hideDuplicateReportHeader ? '[&>div>div:first-child]:hidden' : ''
+        }`}
       >
         {activeTab === 'YEAR_SUMMARY' && (
           <YearSummaryReport
             records={records}
+            openingRows={openingRows}
             yearFilter={yearFilter}
             paymentYearFilter={paymentYearFilter}
             statusFilter={statusFilter}
@@ -426,6 +446,7 @@ export default function ReportsPage() {
         {activeTab === 'USER_CUSTODY' && (
           <UserCashCustodyReport
             records={records}
+            openingRows={openingRows}
             yearFilter={yearFilter}
             paymentYearFilter={paymentYearFilter}
             statusFilter={statusFilter}
@@ -439,6 +460,8 @@ export default function ReportsPage() {
         {activeTab === 'BANK_RECO' && (
           <BankReconciliationReport
             records={records}
+            openingRows={openingRows}
+            openingBalances={openingRows}
             yearFilter={yearFilter}
             paymentYearFilter={paymentYearFilter}
             statusFilter={statusFilter}
@@ -453,6 +476,7 @@ export default function ReportsPage() {
           <InvestmentsReport
             investments={investments}
             records={records}
+            openingRows={openingRows}
             isMarathi={isMarathi}
             actorName={actorName}
           />
@@ -476,6 +500,7 @@ export default function ReportsPage() {
           <RentComplianceReport
             leases={leases}
             yearFilter={yearFilter}
+            paymentYearFilter={paymentYearFilter}
             isMarathi={isMarathi}
             actorName={actorName}
           />
@@ -484,3 +509,4 @@ export default function ReportsPage() {
     </div>
   );
 }
+
