@@ -1,5 +1,6 @@
 // src/utils/cashbookHelpers.js
 import {
+  buildBankAccountOptions,
   isBankToBankMode,
   isBankToCashMode,
   isBankToInvestmentMode,
@@ -8,6 +9,8 @@ import {
   isInvestmentToBankMode,
   isOnlineMode,
   isTransferMode,
+  normalizeBankCode,
+  normalizeKey,
 } from './accountsHelpers';
 import { evaluateModuleTimeLock } from './accessControlHelpers';
 
@@ -22,6 +25,93 @@ const PUJA_KEYS = ['puja', 'pujechi', 'pujeche', 'पूजा', 'पूजे�
 const HOLI_KEYS = ['holi', 'होळी'];
 const JATRA_KEYS = ['jatra', 'जत्रा', 'जागेवाला'];
 const NON_EVENT_CATEGORIES = ['noc', 'rent', 'lease', 'annual fee', 'maintenance'];
+
+function parseJsonArrayIfNeeded(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function getOpeningBankTotal(row) {
+  const banks = parseJsonArrayIfNeeded(row?.bank_accounts);
+  if (banks.length > 0) {
+    return banks.reduce((sum, acc) => sum + (Number(acc?.balance) || 0), 0);
+  }
+  return Number(row?.bank_opening) || 0;
+}
+
+export function isCashBlMode(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  return m === 'cash bl' || m === 'cash_bl' || m === 'backlog';
+}
+
+export function isUpiOrOnlineCashbookMode(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  if (!m || isCashBlMode(m)) return false;
+  return !isCashMode(m);
+}
+
+export function getTransferBadge(row) {
+  const mode = row?.mode;
+  const fromAcc = String(row?.from_account || '').trim().toUpperCase();
+  const toAcc = String(row?.to_account || '').trim().toUpperCase();
+
+  if (isBankToInvestmentMode(mode) || toAcc === 'INVESTMENT_FD') return 'B→I';
+  if (isInvestmentToBankMode(mode) || fromAcc === 'INVESTMENT_FD') return 'I→B';
+  if (isBankToBankMode(mode)) return 'B→B';
+  if (isCashToBankMode(mode)) return 'C→B';
+  if (isBankToCashMode(mode)) return 'B→C';
+  return mode || 'TRANSFER';
+}
+
+export function resolveOpeningForYear(openingRows, targetYearStr) {
+  const list = Array.isArray(openingRows) ? openingRows : [];
+  if (list.length === 0) {
+    return {
+      openingBalance: 0,
+      openingCashBalance: 0,
+      openingOnlineBalance: 0,
+      openingInvestmentBalance: 0,
+      totalAssetOpening: 0,
+      cutoffYear: null,
+      cashHolders: [],
+      bankAccounts: [],
+    };
+  }
+
+  const targetNum = Number(targetYearStr);
+  const byYear = new Map();
+  list.forEach((r) => byYear.set(Number(r.fiscal_year), r));
+
+  const picked =
+    Number.isFinite(targetNum) && byYear.has(targetNum)
+      ? byYear.get(targetNum)
+      : [...list]
+          .filter((r) => !Number.isFinite(targetNum) || Number(r.fiscal_year) <= targetNum)
+          .sort((a, b) => Number(b.fiscal_year) - Number(a.fiscal_year))[0] || list[0];
+
+  const cash = Number(picked?.cash_opening) || 0;
+  const bank = getOpeningBankTotal(picked);
+  const investment = Number(picked?.investment_opening) || 0;
+
+  return {
+    openingBalance: cash + bank,
+    openingCashBalance: cash,
+    openingOnlineBalance: bank,
+    openingInvestmentBalance: investment,
+    totalAssetOpening: Math.round((cash + bank + investment) * 100) / 100,
+    cutoffYear: picked?.fiscal_year ?? null,
+    cashHolders: parseJsonArrayIfNeeded(picked?.cash_holders),
+    bankAccounts: parseJsonArrayIfNeeded(picked?.bank_accounts),
+  };
+}
 
 export function isTransferEntry(row) {
   const t = String(row?.type || '').trim().toLowerCase();
@@ -39,31 +129,273 @@ export function isTransferEntry(row) {
   );
 }
 
-/**
- * Identifies Cash BL / backlog settlement transfers so they do not
- * double-deduct from Cash in Hand closing balance.
- */
 export function isCashBacklogSettlementTransfer(row) {
-  const mode = String(row?.mode || '').trim().toLowerCase();
-  const hay = `${mode} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''} ${row?.invoice_no || ''}`.toLowerCase();
-  return (
-    mode === 'cash bl' ||
-    mode === 'cash_bl' ||
-    hay.includes('cash bl') ||
-    hay.includes('cash_bl') ||
-    hay.includes('back log') ||
-    hay.includes('backlog')
-  );
+  return isCashBlMode(row?.mode);
 }
 
-/**
- * Determines transfer direction for a single Transfer row:
- * - 'CASH_TO_ONLINE': deducts from Cash, adds to Bank/Online/UPI
- * - 'ONLINE_TO_CASH': deducts from Bank/Online/UPI, adds to Cash
- * - 'BANK_TO_BANK': internal bank move (0 Cash/Online delta)
- * - 'BANK_TO_INVESTMENT': Bank/Post -> FD/Investment (0 Cash/Bank liquid delta)
- * - 'INVESTMENT_TO_BANK': FD/Investment -> Bank/Post (0 Cash/Bank liquid delta)
- */
+function resolveCashActorKey(row, profilesByEmail = {}, emailByName = {}) {
+  const rawVal = row?.created_by || row?.collected_by || row?.updated_by || '';
+  const k = normalizeKey(rawVal);
+  if (!k) return 'unassigned';
+  if (profilesByEmail[k]) return k;
+  if (emailByName[k]) return emailByName[k];
+  return k;
+}
+
+export function computeCashBlOffset(
+  entries = [],
+  { profilesByEmail = {}, emailByName = {} } = {}
+) {
+  let cashBlTotal = 0;
+  let cashBlIn = 0;
+  let cashBlOut = 0;
+  const blByUser = new Map();
+
+  (Array.isArray(entries) ? entries : [])
+    .filter((r) => r && r.status === 'Paid')
+    .forEach((r) => {
+      if (!isCashBlMode(r?.mode)) return;
+      const amt = Number(r?.amount) || 0;
+      const userKey = resolveCashActorKey(r, profilesByEmail, emailByName);
+      if (r?.type === 'Expense') {
+        cashBlOut += amt;
+        cashBlTotal -= amt;
+        blByUser.set(userKey, (blByUser.get(userKey) || 0) - amt);
+      } else {
+        cashBlIn += amt;
+        cashBlTotal += amt;
+        blByUser.set(userKey, (blByUser.get(userKey) || 0) + amt);
+      }
+    });
+
+  const roundedBl = Math.round(cashBlTotal * 100) / 100;
+
+  return {
+    cashBlGross: roundedBl,
+    cashBlTotal: roundedBl,
+    cashBlIn: Math.round(cashBlIn * 100) / 100,
+    cashBlOut: Math.round(cashBlOut * 100) / 100,
+    settlementTotal: 0,
+    netCashBl: roundedBl,
+    dynamicOffset: 0,
+    blByUser,
+  };
+}
+
+export function buildUserWiseCash({
+  cashHolders = [],
+  paymentYearEntries = [],
+  profilesByEmail = {},
+  emailByName = {},
+}) {
+  const map = new Map();
+
+  const ensureUser = (key, label) => {
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        label,
+        opening: 0,
+        cashIn: 0,
+        cashOut: 0,
+        c2bRaw: 0,
+        c2b: 0,
+        b2c: 0,
+        cashBl: 0,
+        closing: 0,
+      });
+    }
+    return map.get(key);
+  };
+
+  (Array.isArray(cashHolders) ? cashHolders : []).forEach((h) => {
+    const rawName = String(h?.name || h?.user || h?.email || 'Holder').trim();
+    const key = resolveCashActorKey(
+      { created_by: h?.email || rawName },
+      profilesByEmail,
+      emailByName
+    );
+    const item = ensureUser(key, profilesByEmail[key] || rawName);
+    item.opening += Number(h?.amount ?? h?.balance ?? 0) || 0;
+  });
+
+  (Array.isArray(paymentYearEntries) ? paymentYearEntries : [])
+    .filter((r) => r && r.status === 'Paid')
+    .forEach((r) => {
+      const key = resolveCashActorKey(r, profilesByEmail, emailByName);
+      const label = profilesByEmail[key] || String(r?.created_by || 'Unassigned').trim();
+      const item = ensureUser(key, label);
+      const amt = Number(r?.amount) || 0;
+
+      if (isCashBlMode(r?.mode)) {
+        item.cashBl += r?.type === 'Expense' ? -amt : amt;
+        return;
+      }
+
+      if (isTransferEntry(r)) {
+        const dir = getTransferDirection(r);
+        if (dir === 'CASH_TO_ONLINE') item.c2bRaw += amt;
+        else if (dir === 'ONLINE_TO_CASH') item.b2c += amt;
+        return;
+      }
+
+      if (isCashMode(r?.mode)) {
+        if (r.type === 'Income') item.cashIn += amt;
+        else if (r.type === 'Expense') item.cashOut += amt;
+      }
+    });
+
+  return Array.from(map.values())
+    .map((u) => {
+      const userBl = Math.max(0, Number(u.cashBl) || 0);
+      const adjustedC2b = Math.max(0, Math.round((u.c2bRaw - userBl) * 100) / 100);
+      const closing =
+        Math.round((u.opening + u.cashIn - u.cashOut - adjustedC2b + u.b2c) * 100) / 100;
+
+      return {
+        ...u,
+        c2b: adjustedC2b,
+        closing,
+      };
+    })
+    .sort((a, b) => Math.abs(b.closing) - Math.abs(a.closing));
+}
+
+export function buildBankWiseSplit({
+  bankAccounts = [],
+  paymentYearEntries = [],
+  cashBlTotal = 0,
+  isMarathi = false,
+}) {
+  const bankOptions = buildBankAccountOptions(bankAccounts);
+  const labelMap = new Map(bankOptions.map((o) => [o.value, isMarathi ? o.mr : o.en]));
+
+  const map = new Map();
+  const ensureBank = (code) => {
+    const norm = normalizeBankCode(code);
+    if (!norm) return null;
+    if (!map.has(norm)) {
+      map.set(norm, {
+        code: norm,
+        label: labelMap.get(norm) || norm,
+        opening: 0,
+        delta: 0,
+        closing: 0,
+      });
+    }
+    return map.get(norm);
+  };
+
+  (Array.isArray(bankAccounts) ? bankAccounts : []).forEach((b) => {
+    const code = normalizeBankCode(b?.code || b?.account_key || b?.name || b?.bank_name);
+    if (!code) return;
+    const item = ensureBank(code);
+    if (item) item.opening += Number(b?.balance ?? b?.amount ?? 0) || 0;
+  });
+
+  let incomeBlankToCount = 0;
+  let incomeBlankToTotal = 0;
+  let expenseBlankFromCount = 0;
+  let expenseBlankFromTotal = 0;
+  let emptyBankCount = 0;
+  let emptyBankTotal = 0;
+  let temp344kTotal = 0;
+
+  (Array.isArray(paymentYearEntries) ? paymentYearEntries : [])
+    .filter((r) => r && r.status === 'Paid')
+    .forEach((r) => {
+      const amt = Number(r?.amount) || 0;
+      if (String(r?.invoice_no || '').toUpperCase().includes('TEMP-141128')) {
+        temp344kTotal += amt;
+      }
+
+      const rawFrom = String(r?.from_account || '').trim();
+      const rawTo = String(r?.to_account || '').trim();
+      const fromAcc = normalizeBankCode(rawFrom);
+      const toAcc = normalizeBankCode(rawTo);
+
+      if (isTransferEntry(r)) {
+        const dir = getTransferDirection(r);
+        if (dir === 'BANK_TO_INVESTMENT') {
+          if (!fromAcc) {
+            emptyBankCount += 1;
+            emptyBankTotal -= amt;
+          } else {
+            ensureBank(fromAcc).delta -= amt;
+          }
+        } else if (dir === 'INVESTMENT_TO_BANK') {
+          if (!toAcc) {
+            emptyBankCount += 1;
+            emptyBankTotal += amt;
+          } else {
+            ensureBank(toAcc).delta += amt;
+          }
+        } else if (dir === 'CASH_TO_ONLINE') {
+          if (!toAcc) {
+            emptyBankCount += 1;
+            emptyBankTotal += amt;
+          } else {
+            ensureBank(toAcc).delta += amt;
+          }
+        } else if (dir === 'ONLINE_TO_CASH') {
+          if (!fromAcc) {
+            emptyBankCount += 1;
+            emptyBankTotal -= amt;
+          } else {
+            ensureBank(fromAcc).delta -= amt;
+          }
+        } else if (dir === 'BANK_TO_BANK') {
+          if (fromAcc) ensureBank(fromAcc).delta -= amt;
+          if (toAcc) ensureBank(toAcc).delta += amt;
+        }
+        return;
+      }
+
+      if (isUpiOrOnlineCashbookMode(r?.mode)) {
+        if (r.type === 'Income') {
+          if (!toAcc) {
+            incomeBlankToCount += 1;
+            incomeBlankToTotal += amt;
+            emptyBankCount += 1;
+            emptyBankTotal += amt;
+          } else {
+            ensureBank(toAcc).delta += amt;
+          }
+        } else if (r.type === 'Expense') {
+          if (!fromAcc) {
+            expenseBlankFromCount += 1;
+            expenseBlankFromTotal += amt;
+            emptyBankCount += 1;
+            emptyBankTotal -= amt;
+          } else {
+            ensureBank(fromAcc).delta -= amt;
+          }
+        }
+      }
+    });
+
+  const split = Array.from(map.values()).map((b) => ({
+    ...b,
+    closing: Math.round((b.opening + b.delta) * 100) / 100,
+  }));
+
+  return {
+    bankWiseSplit: split,
+    bankEmptySummary: {
+      count: emptyBankCount,
+      total: Math.round(emptyBankTotal * 100) / 100,
+    },
+    auditStats: {
+      incomeBlankToCount,
+      incomeBlankToTotal,
+      expenseBlankFromCount,
+      expenseBlankFromTotal,
+      cashBlTotal,
+      temp344kTotal,
+    },
+  };
+}
+
 export function getTransferDirection(row) {
   const mode = String(row?.mode || '').trim();
   const modeLower = mode.toLowerCase();
@@ -138,9 +470,6 @@ function getEffectivePaymentYear(row, fallbackYear) {
   return fallbackYear;
 }
 
-/**
- * Matches an account row against selected festival/event ('ALL', 'Puja', 'Holi', 'Jatra').
- */
 export function matchesCashbookEvent(row, eventKey) {
   if (!eventKey || eventKey === 'ALL') return true;
 
@@ -174,9 +503,6 @@ export function matchesCashbookEvent(row, eventKey) {
   return true;
 }
 
-/**
- * Classifies paid entries into Arrears Recovery vs Current Year for a selected year.
- */
 export function splitArrearsAndCurrent(rows, selectedYear) {
   const targetYr = Number(selectedYear) || new Date().getFullYear();
   const arrears = [];
@@ -199,10 +525,6 @@ export function splitArrearsAndCurrent(rows, selectedYear) {
   };
 }
 
-/**
- * Computes ledger totals, Cash vs Online split, Transfer/Contra adjustments,
- * Investment opening metadata, and Opening/Closing balances strictly for the active period.
- */
 export function computeCashbookLedger(
   allEntries,
   {
@@ -236,7 +558,6 @@ export function computeCashbookLedger(
 
     const amt = Number(r.amount) || 0;
     if (isTransferEntry(r)) {
-      if (isCashBacklogSettlementTransfer(r)) return;
       const dir = getTransferDirection(r);
       if (dir === 'CASH_TO_ONLINE') {
         priorCashNet -= amt;
@@ -244,6 +565,10 @@ export function computeCashbookLedger(
       } else if (dir === 'ONLINE_TO_CASH') {
         priorOnlineNet -= amt;
         priorCashNet += amt;
+      } else if (dir === 'BANK_TO_INVESTMENT') {
+        priorOnlineNet -= amt;
+      } else if (dir === 'INVESTMENT_TO_BANK') {
+        priorOnlineNet += amt;
       }
       return;
     }
@@ -276,7 +601,6 @@ export function computeCashbookLedger(
     : Number(openingBalance || 0) + priorNet;
   const totalAssetOpening = effectiveOpening + baseInvestmentOpening;
 
-  // Strict payment_year match for the selected period
   const yearRows = paidRows.filter((r) => getEffectivePaymentYear(r, yrNum) === yrNum);
   const eventRows = yearRows.filter((r) => matchesCashbookEvent(r, eventKey));
 
@@ -287,34 +611,46 @@ export function computeCashbookLedger(
   let totalIn = 0;
   let cashIn = 0;
   let onlineIn = 0;
+  let cashBlIn = 0;
 
   receipts.forEach((r) => {
     const amt = Number(r.amount) || 0;
     totalIn += amt;
-    if (isCashMode(r.mode)) cashIn += amt;
-    else if (isOnlineMode(r.mode)) onlineIn += amt;
+    if (isCashBlMode(r.mode)) {
+      cashBlIn += amt;
+    } else if (isCashMode(r.mode)) {
+      cashIn += amt;
+    } else if (isOnlineMode(r.mode)) {
+      onlineIn += amt;
+    }
   });
 
   let totalOut = 0;
   let cashOut = 0;
   let onlineOut = 0;
+  let cashBlOut = 0;
 
   payments.forEach((r) => {
     const amt = Number(r.amount) || 0;
     totalOut += amt;
-    if (isCashMode(r.mode)) cashOut += amt;
-    else if (isOnlineMode(r.mode)) onlineOut += amt;
+    if (isCashBlMode(r.mode)) {
+      cashBlOut += amt;
+    } else if (isCashMode(r.mode)) {
+      cashOut += amt;
+    } else if (isOnlineMode(r.mode)) {
+      onlineOut += amt;
+    }
   });
 
-  let cashTransferDelta = 0;
-  let onlineTransferDelta = 0;
+  const cashBlTotal = Math.round((cashBlIn - cashBlOut) * 100) / 100;
+  const cashBlOffsetForC2b = Math.max(0, cashBlTotal);
+
   let transferTotal = 0;
-  let transferCashToBank = 0;
+  let transferCashToBankRaw = 0;
   let transferBankToCash = 0;
   let transferBankToBank = 0;
   let transferBankToInvestment = 0;
   let transferInvestmentToBank = 0;
-  let transferBacklogSettlement = 0;
 
   transfers.forEach((r) => {
     const amt = Number(r.amount) || 0;
@@ -330,27 +666,38 @@ export function computeCashbookLedger(
       return;
     }
     if (dir === 'CASH_TO_ONLINE') {
-      transferCashToBank += amt;
-      if (isCashBacklogSettlementTransfer(r)) {
-        transferBacklogSettlement += amt;
-      } else {
-        cashTransferDelta -= amt;
-        onlineTransferDelta += amt;
-      }
+      transferCashToBankRaw += amt;
     } else if (dir === 'ONLINE_TO_CASH') {
       transferBankToCash += amt;
-      onlineTransferDelta -= amt;
-      cashTransferDelta += amt;
     } else {
       transferBankToBank += amt;
     }
   });
 
+  const transferCashToBank = Math.max(
+    0,
+    Math.round((transferCashToBankRaw - cashBlOffsetForC2b) * 100) / 100
+  );
+  const transferBacklogSettlement = Math.min(transferCashToBankRaw, cashBlOffsetForC2b);
+
+  const cashTransferDelta =
+    Math.round((transferBankToCash - transferCashToBank) * 100) / 100;
+  const onlineTransferDelta =
+    Math.round(
+      (transferCashToBankRaw -
+        transferBankToCash -
+        transferBankToInvestment +
+        transferInvestmentToBank) *
+        100
+    ) / 100;
+
   const netDiff = totalIn - totalOut;
   const closingBalance = effectiveOpening + netDiff;
-  const cashClosingBalance = effectiveCashOpening + cashIn - cashOut + cashTransferDelta;
+  const cashClosingBalance =
+    Math.round((effectiveCashOpening + cashIn - cashOut + cashTransferDelta) * 100) / 100;
   const onlineClosingBalance =
-    effectiveOnlineOpening + onlineIn - onlineOut + onlineTransferDelta;
+    Math.round((effectiveOnlineOpening + onlineIn - onlineOut + onlineTransferDelta) * 100) /
+    100;
 
   const groupByCategory = (list) => {
     const map = {};
@@ -387,10 +734,14 @@ export function computeCashbookLedger(
     totalIn,
     cashIn,
     onlineIn,
+    cashBlIn,
     totalOut,
     cashOut,
     onlineOut,
+    cashBlOut,
+    cashBlTotal,
     transferTotal,
+    transferCashToBankRaw,
     transferCashToBank,
     transferBankToCash,
     transferBankToBank,

@@ -20,22 +20,21 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePermission } from '../../hooks/usePermission';
 import { isSuperadminRole } from '../../utils/accessControlHelpers';
 import {
-  buildBankAccountOptions,
-  isBankToBankMode,
-  isBankToCashMode,
   isBankToInvestmentMode,
-  isCashToBankMode,
+  isCashMode,
   isInvestmentToBankMode,
-  normalizeBankCode,
   normalizeKey,
 } from '../../utils/accountsHelpers';
 import {
   CASHBOOK_EVENTS,
+  buildBankWiseSplit,
+  buildUserWiseCash,
   checkCashbookAccess,
+  computeCashBlOffset,
   computeCashbookLedger,
-  getTransferDirection,
-  isCashBacklogSettlementTransfer,
-  isTransferEntry,
+  getTransferBadge,
+  isUpiOrOnlineCashbookMode,
+  resolveOpeningForYear,
 } from '../../utils/cashbookHelpers';
 import CashbookSummaryCards from '../../components/cashbook/CashbookSummaryCards';
 import CashbookPrintReport from '../../components/cashbook/CashbookPrintReport';
@@ -51,42 +50,6 @@ import { showError } from '../../utils/alert';
 const DETAIL_PAGE_SIZE = 10;
 const FETCH_BATCH_SIZE = 1000;
 const MAX_FETCH_ROWS = 50000;
-
-function isCashMode(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  return m === 'cash' || m === 'रोख';
-}
-
-function isCashBlMode(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  return m === 'cash bl' || m === 'cash_bl';
-}
-
-function isUpiOrOnlineMode(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  if (!m || isCashBlMode(m)) return false;
-  return !isCashMode(m);
-}
-
-function getTransferBadge(row) {
-  const mode = row?.mode;
-  const fromAcc = String(row?.from_account || '').trim().toUpperCase();
-  const toAcc = String(row?.to_account || '').trim().toUpperCase();
-
-  if (isBankToInvestmentMode(mode) || toAcc === 'INVESTMENT_FD') return 'B→I';
-  if (isInvestmentToBankMode(mode) || fromAcc === 'INVESTMENT_FD') return 'I→B';
-  if (isBankToBankMode(mode)) return 'B→B';
-  if (isCashToBankMode(mode)) return 'C→B';
-  if (isBankToCashMode(mode)) return 'B→C';
-  return mode || 'TRANSFER';
-}
-
-function getOpeningBankTotal(row) {
-  if (Array.isArray(row?.bank_accounts) && row.bank_accounts.length > 0) {
-    return row.bank_accounts.reduce((sum, acc) => sum + (Number(acc?.balance) || 0), 0);
-  }
-  return Number(row?.bank_opening) || 0;
-}
 
 async function fetchAllCashbookAccounts() {
   const allRows = [];
@@ -125,48 +88,6 @@ async function fetchActiveInvestments() {
   return { data: rows, error: null };
 }
 
-function resolveOpeningForYear(openingRows, targetYearStr) {
-  const list = Array.isArray(openingRows) ? openingRows : [];
-  if (list.length === 0) {
-    return {
-      openingBalance: 0,
-      openingCashBalance: 0,
-      openingOnlineBalance: 0,
-      openingInvestmentBalance: 0,
-      totalAssetOpening: 0,
-      cutoffYear: null,
-      cashHolders: [],
-      bankAccounts: [],
-    };
-  }
-
-  const targetNum = Number(targetYearStr);
-  const byYear = new Map();
-  list.forEach((r) => byYear.set(Number(r.fiscal_year), r));
-
-  const picked =
-    Number.isFinite(targetNum) && byYear.has(targetNum)
-      ? byYear.get(targetNum)
-      : [...list]
-          .filter((r) => !Number.isFinite(targetNum) || Number(r.fiscal_year) <= targetNum)
-          .sort((a, b) => Number(b.fiscal_year) - Number(a.fiscal_year))[0] || list[0];
-
-  const cash = Number(picked?.cash_opening) || 0;
-  const bank = getOpeningBankTotal(picked);
-  const investment = Number(picked?.investment_opening) || 0;
-
-  return {
-    openingBalance: cash + bank,
-    openingCashBalance: cash,
-    openingOnlineBalance: bank,
-    openingInvestmentBalance: investment,
-    totalAssetOpening: Math.round((cash + bank + investment) * 100) / 100,
-    cutoffYear: picked?.fiscal_year ?? null,
-    cashHolders: Array.isArray(picked?.cash_holders) ? picked.cash_holders : [],
-    bankAccounts: Array.isArray(picked?.bank_accounts) ? picked.bank_accounts : [],
-  };
-}
-
 export default function CashbookPage() {
   const { profile, activeRole } = useAuth();
   const { isMarathi, t } = useLanguage();
@@ -188,7 +109,7 @@ export default function CashbookPage() {
   const [eventKey, setEventKey] = useState('ALL');
   const [showReportPreview, setShowReportPreview] = useState(false);
   const [includeDetailsInPrint, setIncludeDetailsInPrint] = useState(true);
-  const [showAuditDebug, setShowAuditDebug] = useState(true);
+  const [showAuditDebug, setShowAuditDebug] = useState(false);
 
   const [activeCategoryGroup, setActiveCategoryGroup] = useState(null);
   const [modalModeFilter, setModalModeFilter] = useState('ALL');
@@ -290,6 +211,15 @@ export default function CashbookPage() {
     });
   }, [entries, selectedYear]);
 
+  const cashBlInfo = useMemo(
+    () =>
+      computeCashBlOffset(paymentYearEntries, {
+        profilesByEmail,
+        emailByName,
+      }),
+    [paymentYearEntries, profilesByEmail, emailByName]
+  );
+
   const openingConfig = useMemo(
     () => resolveOpeningForYear(openingRows, selectedYear),
     [openingRows, selectedYear]
@@ -315,7 +245,7 @@ export default function CashbookPage() {
         activeInvestments.reduce((sum, r) => sum + (Number(r?.principal_amount) || 0), 0) * 100
       ) / 100;
     const opening = Number(openingConfig.openingInvestmentBalance) || 0;
-    const cashClosing = Number(ledger.cashClosingBalance) || 0;
+    const cashClosing = Math.round((Number(ledger.cashClosingBalance || 0)) * 100) / 100;
 
     let bankToInvestment = 0;
     let investmentToBank = 0;
@@ -324,7 +254,9 @@ export default function CashbookPage() {
       const toAcc = String(r?.to_account || '').trim().toUpperCase();
       const fromAcc = String(r?.from_account || '').trim().toUpperCase();
       if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') bankToInvestment += amt;
-      else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') investmentToBank += amt;
+      else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') {
+        investmentToBank += amt;
+      }
     });
 
     const bankClosing =
@@ -356,196 +288,34 @@ export default function CashbookPage() {
       ...ledger,
       onlineClosingBalance: investmentSummary.bankClosing,
       closingBalance:
-        Math.round((Number(ledger.cashClosingBalance || 0) + investmentSummary.bankClosing) * 100) /
-        100,
+        Math.round(
+          (Number(ledger.cashClosingBalance || 0) + investmentSummary.bankClosing) * 100
+        ) / 100,
     }),
     [ledger, investmentSummary.bankClosing]
   );
 
-  const userWiseCash = useMemo(() => {
-    const map = new Map();
-    const resolveKey = (rawVal) => {
-      const k = normalizeKey(rawVal);
-      if (!k) return 'unassigned';
-      if (profilesByEmail[k]) return k;
-      if (emailByName[k]) return emailByName[k];
-      return k;
-    };
-    const ensureUser = (key, label) => {
-      if (!map.has(key)) {
-        map.set(key, { key, label, opening: 0, cashIn: 0, cashOut: 0, c2b: 0, b2c: 0, closing: 0 });
-      }
-      return map.get(key);
-    };
+  const userWiseCash = useMemo(
+    () =>
+      buildUserWiseCash({
+        cashHolders: openingConfig.cashHolders,
+        paymentYearEntries,
+        profilesByEmail,
+        emailByName,
+      }),
+    [openingConfig.cashHolders, paymentYearEntries, profilesByEmail, emailByName]
+  );
 
-    (openingConfig.cashHolders || []).forEach((h) => {
-      const rawName = String(h?.name || h?.user || h?.email || 'Holder').trim();
-      const key = resolveKey(h?.email || rawName);
-      const item = ensureUser(key, profilesByEmail[key] || rawName);
-      item.opening += Number(h?.amount ?? h?.balance ?? 0) || 0;
-    });
-
-    (paymentYearEntries || [])
-      .filter((r) => r.status === 'Paid')
-      .forEach((r) => {
-        const key = resolveKey(r?.created_by);
-        const label = profilesByEmail[key] || String(r?.created_by || 'Unassigned').trim();
-        const item = ensureUser(key, label);
-        const amt = Number(r?.amount) || 0;
-
-        if (isTransferEntry(r)) {
-          if (isCashBacklogSettlementTransfer(r)) return;
-          const dir = getTransferDirection(r);
-          if (dir === 'CASH_TO_ONLINE') item.c2b += amt;
-          else if (dir === 'ONLINE_TO_CASH') item.b2c += amt;
-          return;
-        }
-        if (isCashMode(r?.mode)) {
-          if (r.type === 'Income') item.cashIn += amt;
-          else if (r.type === 'Expense') item.cashOut += amt;
-        }
-      });
-
-    return Array.from(map.values())
-      .map((u) => ({
-        ...u,
-        closing: Math.round((u.opening + u.cashIn - u.cashOut - u.c2b + u.b2c) * 100) / 100,
-      }))
-      .sort((a, b) => Math.abs(b.closing) - Math.abs(a.closing));
-  }, [openingConfig.cashHolders, paymentYearEntries, profilesByEmail, emailByName]);
-
-  // Bank-wise split: show named banks ONLY + separate 'Bank Name Empty' row with count & total
-  const { bankWiseSplit, bankEmptySummary, auditStats } = useMemo(() => {
-    const bankOptions = buildBankAccountOptions(openingConfig.bankAccounts);
-    const labelMap = new Map(bankOptions.map((o) => [o.value, isMarathi ? o.mr : o.en]));
-
-    const map = new Map();
-    const ensureBank = (code) => {
-      const norm = normalizeBankCode(code);
-      if (!norm) return null;
-      if (!map.has(norm)) {
-        map.set(norm, {
-          code: norm,
-          label: labelMap.get(norm) || norm,
-          opening: 0,
-          delta: 0,
-          closing: 0,
-        });
-      }
-      return map.get(norm);
-    };
-
-    (openingConfig.bankAccounts || []).forEach((b) => {
-      const code = normalizeBankCode(b?.code || b?.account_key || b?.name || b?.bank_name);
-      if (!code) return;
-      const item = ensureBank(code);
-      if (item) item.opening += Number(b?.balance ?? b?.amount ?? 0) || 0;
-    });
-
-    let incomeBlankToCount = 0;
-    let incomeBlankToTotal = 0;
-    let expenseBlankFromCount = 0;
-    let expenseBlankFromTotal = 0;
-    let emptyBankCount = 0;
-    let emptyBankTotal = 0;
-    let cashBlTotal = 0;
-    let temp344kTotal = 0;
-
-    (paymentYearEntries || [])
-      .filter((r) => r.status === 'Paid')
-      .forEach((r) => {
-        const amt = Number(r?.amount) || 0;
-        if (isCashBlMode(r?.mode)) cashBlTotal += amt;
-        if (String(r?.invoice_no || '').toUpperCase().includes('TEMP-141128')) {
-          temp344kTotal += amt;
-        }
-
-        const rawFrom = String(r?.from_account || '').trim();
-        const rawTo = String(r?.to_account || '').trim();
-        const fromAcc = normalizeBankCode(rawFrom);
-        const toAcc = normalizeBankCode(rawTo);
-
-        if (isTransferEntry(r)) {
-          const dir = getTransferDirection(r);
-          if (dir === 'BANK_TO_INVESTMENT') {
-            if (!fromAcc) {
-              emptyBankCount += 1;
-              emptyBankTotal -= amt;
-            } else {
-              ensureBank(fromAcc).delta -= amt;
-            }
-          } else if (dir === 'INVESTMENT_TO_BANK') {
-            if (!toAcc) {
-              emptyBankCount += 1;
-              emptyBankTotal += amt;
-            } else {
-              ensureBank(toAcc).delta += amt;
-            }
-          } else if (dir === 'CASH_TO_ONLINE') {
-            if (!toAcc) {
-              emptyBankCount += 1;
-              emptyBankTotal += amt;
-            } else {
-              ensureBank(toAcc).delta += amt;
-            }
-          } else if (dir === 'ONLINE_TO_CASH') {
-            if (!fromAcc) {
-              emptyBankCount += 1;
-              emptyBankTotal -= amt;
-            } else {
-              ensureBank(fromAcc).delta -= amt;
-            }
-          } else if (dir === 'BANK_TO_BANK') {
-            if (fromAcc) ensureBank(fromAcc).delta -= amt;
-            if (toAcc) ensureBank(toAcc).delta += amt;
-          }
-          return;
-        }
-
-        if (isUpiOrOnlineMode(r?.mode)) {
-          if (r.type === 'Income') {
-            if (!toAcc) {
-              incomeBlankToCount += 1;
-              incomeBlankToTotal += amt;
-              emptyBankCount += 1;
-              emptyBankTotal += amt;
-            } else {
-              ensureBank(toAcc).delta += amt;
-            }
-          } else if (r.type === 'Expense') {
-            if (!fromAcc) {
-              expenseBlankFromCount += 1;
-              expenseBlankFromTotal += amt;
-              emptyBankCount += 1;
-              emptyBankTotal -= amt;
-            } else {
-              ensureBank(fromAcc).delta -= amt;
-            }
-          }
-        }
-      });
-
-    const split = Array.from(map.values()).map((b) => ({
-      ...b,
-      closing: Math.round((b.opening + b.delta) * 100) / 100,
-    }));
-
-    return {
-      bankWiseSplit: split,
-      bankEmptySummary: {
-        count: emptyBankCount,
-        total: Math.round(emptyBankTotal * 100) / 100,
-      },
-      auditStats: {
-        incomeBlankToCount,
-        incomeBlankToTotal,
-        expenseBlankFromCount,
-        expenseBlankFromTotal,
-        cashBlTotal,
-        temp344kTotal,
-      },
-    };
-  }, [openingConfig.bankAccounts, paymentYearEntries, isMarathi]);
+  const { bankWiseSplit, bankEmptySummary, auditStats } = useMemo(
+    () =>
+      buildBankWiseSplit({
+        bankAccounts: openingConfig.bankAccounts,
+        paymentYearEntries,
+        cashBlTotal: cashBlInfo.cashBlTotal,
+        isMarathi,
+      }),
+    [openingConfig.bankAccounts, paymentYearEntries, cashBlInfo.cashBlTotal, isMarathi]
+  );
 
   const activeEventObj =
     CASHBOOK_EVENTS.find((ev) => ev.value === eventKey) || CASHBOOK_EVENTS[0];
@@ -581,7 +351,7 @@ export default function CashbookPage() {
   const detailItems = useMemo(() => {
     const base = activeCategoryGroup?.items || [];
     if (modalModeFilter === 'CASH') return base.filter((r) => isCashMode(r.mode));
-    if (modalModeFilter === 'UPI') return base.filter((r) => isUpiOrOnlineMode(r.mode));
+    if (modalModeFilter === 'UPI') return base.filter((r) => isUpiOrOnlineCashbookMode(r.mode));
     return base;
   }, [activeCategoryGroup, modalModeFilter]);
 
@@ -631,7 +401,7 @@ export default function CashbookPage() {
     (group?.items || []).forEach((item) => {
       const amt = Number(item.amount) || 0;
       if (isCashMode(item.mode)) cash += amt;
-      else if (isUpiOrOnlineMode(item.mode)) bank += amt;
+      else if (isUpiOrOnlineCashbookMode(item.mode)) bank += amt;
     });
     return { cash, bank };
   };
@@ -1053,7 +823,9 @@ export default function CashbookPage() {
                       <div className="min-w-0 space-y-0.5">
                         <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                           <span>
-                            {row.flat_no ? `${isMarathi ? 'फ्लॅट' : 'Flat'} ${fmtPlain(row.flat_no)} - ` : ''}
+                            {row.flat_no
+                              ? `${isMarathi ? 'फ्लॅट' : 'Flat'} ${fmtPlain(row.flat_no)} - `
+                              : ''}
                             {catLabel(row.category)}
                           </span>
                           <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-sky-100 text-sky-900">
@@ -1071,7 +843,10 @@ export default function CashbookPage() {
                           </div>
                         )}
                         <div className="text-[10px] text-slate-400">
-                          {formatShortDate(row.date, { marathi: isMarathi, marathiDigits: isMarathi })}
+                          {formatShortDate(row.date, {
+                            marathi: isMarathi,
+                            marathiDigits: isMarathi,
+                          })}
                           {row.mode ? ` • ${row.mode}` : ''}
                           {row.invoice_no ? ` • ${row.invoice_no}` : ''}
                           {row.transaction_ref ? ` • Ref: ${row.transaction_ref}` : ''}

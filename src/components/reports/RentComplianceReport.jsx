@@ -8,26 +8,22 @@ import {
   AlertCircle,
   Clock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpDown,
+  X,
 } from 'lucide-react';
-import { analyzeRentRecord } from '../../utils/rentHelpers';
-import { formatINR, formatShortDate, toMarathiDigits } from '../../utils/formatters';
+import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
 import { showSuccess, showWarning } from '../../utils/alert';
-
-const FILTERS = [
-  { key: 'ALL', mr: 'सर्व', en: 'All' },
-  { key: 'EXPIRING', mr: 'लवकरच संपणारे', en: 'Expiring Soon' },
-  { key: 'MISSING_DOC', mr: 'करार/पोलीस बाकी', en: 'Missing Docs' },
-  { key: 'NOC_PENDING', mr: 'NOC थकीत', en: 'NOC Pending' },
-];
-
-function escapeHtml(val = '') {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import {
+  RENT_COMPLIANCE_FILTERS,
+  RENT_COMPLIANCE_PAGE_SIZE,
+  buildRentComplianceDataset,
+  buildRentComplianceExportRows,
+  formatDateShortSafe,
+} from '../../utils/reports/rentComplianceHelpers';
+import { buildRentCompliancePrintHtml } from '../../utils/reports/rentCompliancePrintHtml';
 
 export default function RentComplianceReport({
   leases = [],
@@ -36,194 +32,62 @@ export default function RentComplianceReport({
   actorName = 'Admin',
 }) {
   const [search, setSearch] = useState('');
-  const [chip, setChip] = useState('ALL');
+  const [chip, setChip] = useState('ALL'); // ALL | PENDING | PAID | EXPIRING | MISSING_DOC
+  const [viewMode, setViewMode] = useState('LIST'); // 'LIST' | 'FLAT_SUM'
+  const [sortBy, setSortBy] = useState('FLAT_ASC'); // FLAT_ASC | AMOUNT_DESC | AMOUNT_ASC
+  const [page, setPage] = useState(1);
+  const [inspectedRow, setInspectedRow] = useState(null);
 
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
+  const { rows, metrics } = useMemo(
+    () =>
+      buildRentComplianceDataset({
+        leases,
+        yearFilter,
+        chip,
+        search,
+        viewMode,
+        sortBy,
+      }),
+    [leases, yearFilter, chip, search, viewMode, sortBy]
+  );
 
-    return (Array.isArray(leases) ? leases : [])
-      .map((rec) => {
-        const analysis = analyzeRentRecord(rec, 30);
-        const agreementDone =
-          rec.agreement_submit === true ||
-          rec.agreement_submit === 'Yes' ||
-          Boolean(rec.agreement_file_link);
-        const policeDone =
-          rec.police_verification === true || rec.police_verification === 'Yes';
-        const nocPaid = String(rec.payment_status || '').toLowerCase() === 'paid';
-
-        return {
-          ...rec,
-          ...analysis,
-          agreementDone,
-          policeDone,
-          nocPaid,
-        };
-      })
-      .filter((r) => {
-        if (yearFilter !== 'ALL') {
-          const yrs = String(r.financial_year || '')
-            .split(',')
-            .map((y) => y.trim());
-          if (!yrs.includes(String(yearFilter).trim())) return false;
-        }
-
-        if (chip === 'EXPIRING' && !r.isExpiringSoon && !r.isExpired) return false;
-        if (chip === 'MISSING_DOC' && r.agreementDone && r.policeDone) return false;
-        if (chip === 'NOC_PENDING' && r.nocPaid) return false;
-
-        if (!q) return true;
-        const hay = `${r.flat_no || ''} ${r.owner_name || ''} ${r.rent_person_name || ''} ${r.record_code || ''}`.toLowerCase();
-        return hay.includes(q);
-      })
-      .sort((a, b) => {
-        const flatCmp = String(a.flat_no || '').localeCompare(String(b.flat_no || ''), undefined, {
-          numeric: true,
-        });
-        if (flatCmp !== 0) return flatCmp;
-        const endCmp = String(b.end_date || '').localeCompare(String(a.end_date || ''));
-        if (endCmp !== 0) return endCmp;
-        return String(b.id || '').localeCompare(String(a.id || ''));
-      });
-  }, [leases, yearFilter, chip, search]);
-
-  const metrics = useMemo(() => {
-    const activeCount = rows.filter((r) => r.isLeaseActive).length;
-    const expiringCount = rows.filter((r) => r.isExpiringSoon || r.isExpired).length;
-    const missingDocCount = rows.filter((r) => !r.agreementDone || !r.policeDone).length;
-    const totalNocAmt = rows.reduce((s, r) => s + (Number(r.noc_amount) || 2000), 0);
-    const nocPendingAmt = rows
-      .filter((r) => !r.nocPaid)
-      .reduce((s, r) => s + (Number(r.noc_amount) || 2000), 0);
-
-    return { activeCount, expiringCount, missingDocCount, totalNocAmt, nocPendingAmt };
-  }, [rows]);
+  const totalPages = Math.max(1, Math.ceil(rows.length / RENT_COMPLIANCE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(() => {
+    const start = (safePage - 1) * RENT_COMPLIANCE_PAGE_SIZE;
+    return rows.slice(start, start + RENT_COMPLIANCE_PAGE_SIZE);
+  }, [rows, safePage]);
 
   const handleExportExcel = () => {
     if (rows.length === 0) {
       showWarning(isMarathi ? 'एक्सपोर्टसाठी डेटा नाही' : 'No rows to export');
       return;
     }
-    const exportData = rows.map((r) => ({
-      Flat_No: r.flat_no || '',
-      Financial_Year: r.financial_year || '',
-      Owner: r.owner_name || '',
-      Tenant: r.rent_person_name || '',
-      Start_Date: r.start_date || '',
-      End_Date: r.end_date || '',
-      Agreement: r.agreementDone ? 'Submitted' : 'Pending',
-      Police_Verification: r.policeDone ? 'Done' : 'Pending',
-      NOC_Amount: Number(r.noc_amount) || 2000,
-      NOC_Status: r.nocPaid ? 'Paid' : 'Pending',
-      Expiry_Flag: r.isExpired ? 'Expired' : r.isExpiringSoon ? 'Expiring Soon' : 'OK',
-    }));
-    const ok = exportRowsToExcelCsv(exportData, 'rent-compliance-report');
+    const exportData = buildRentComplianceExportRows(rows, viewMode);
+    const ok = exportRowsToExcelCsv(
+      exportData,
+      viewMode === 'FLAT_SUM' ? 'rent-compliance-flat-sum' : 'rent-compliance-report'
+    );
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
   const handlePrint = () => {
     const win = window.open('', '_blank', 'width=1020,height=740');
     if (!win) return;
-    const stamp = formatReportTimestamp();
-
-    const bodyRows = rows
-      .map(
-        (r) => `
-          <tr>
-            <td style="font-weight:800;">Flat ${escapeHtml(r.flat_no || '-')}</td>
-            <td>${escapeHtml(r.owner_name || '-')}</td>
-            <td>${escapeHtml(r.rent_person_name || '-')}</td>
-            <td>${escapeHtml(r.end_date ? formatShortDate(r.end_date) : '-')}</td>
-            <td style="text-align:center;">${r.agreementDone ? '✓' : '✕'}</td>
-            <td style="text-align:center;">${r.policeDone ? '✓' : '✕'}</td>
-            <td style="text-align:right;">${escapeHtml(formatINR(r.noc_amount || 2000))}</td>
-            <td style="text-align:center;">${r.nocPaid ? 'Paid' : 'Pending'}</td>
-          </tr>
-        `
-      )
-      .join('');
-
-    win.document.write(`
-      <!doctype html>
-      <html lang="mr">
-        <head>
-          <meta charset="utf-8" />
-          <title>Rent &amp; NOC Compliance Report</title>
-          <style>
-            @page { size: A4 landscape; margin: 10mm; }
-            body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
-            h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
-            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
-            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
-            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
-            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
-            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
-            table { width:100%; border-collapse:collapse; font-size:11px; }
-            th, td { border:1px solid #cbd5e1; padding:6px; }
-            th { background:#f1f5f9; text-align:left; }
-            tfoot td { background:#e2e8f0; font-weight:900; }
-            tr { break-inside:avoid; page-break-inside:avoid; }
-            .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
-          </style>
-        </head>
-        <body>
-          <h2>कोकण वैभव चाळ कमिटी — Rent, NOC &amp; Agreement Compliance</h2>
-          <div class="sub">Financial Year: ${escapeHtml(yearFilter)} • Filter: ${escapeHtml(chip)} • Rows: ${rows.length}</div>
-          <div class="cards">
-            <div class="card">
-              <div class="card-lbl">Active Leases</div>
-              <div class="card-val">${metrics.activeCount}</div>
-              <div class="card-sub">Total rows: ${rows.length}</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Expiring / Expired</div>
-              <div class="card-val">${metrics.expiringCount}</div>
-              <div class="card-sub">Within 30 days / overdue</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Missing Docs</div>
-              <div class="card-val">${metrics.missingDocCount}</div>
-              <div class="card-sub">Agreement / Police</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">NOC Pending</div>
-              <div class="card-val">${escapeHtml(formatINR(metrics.nocPendingAmt))}</div>
-              <div class="card-sub">Total NOC: ${escapeHtml(formatINR(metrics.totalNocAmt))}</div>
-            </div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Flat</th>
-                <th>Owner</th>
-                <th>Tenant</th>
-                <th>End Date</th>
-                <th style="text-align:center;">Agreement</th>
-                <th style="text-align:center;">Police</th>
-                <th style="text-align:right;">NOC Amt</th>
-                <th style="text-align:center;">NOC</th>
-              </tr>
-            </thead>
-            <tbody>${bodyRows}</tbody>
-            <tfoot>
-              <tr>
-                <td colspan="6">TOTAL (${rows.length})</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(metrics.totalNocAmt))}</td>
-                <td style="text-align:center;">Pending: ${escapeHtml(formatINR(metrics.nocPendingAmt))}</td>
-              </tr>
-            </tfoot>
-          </table>
-          <div class="footer">
-            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
-            <span>Kokan Vaibhav Digital Society</span>
-          </div>
-        </body>
-      </html>
-    `);
+    const html = buildRentCompliancePrintHtml({
+      rows,
+      metrics,
+      viewMode,
+      yearFilter,
+      chip,
+      sortBy,
+      stamp: formatReportTimestamp(),
+      actorName,
+    });
+    win.document.write(html);
     win.document.close();
     win.focus();
     setTimeout(() => {
@@ -231,6 +95,8 @@ export default function RentComplianceReport({
       win.close();
     }, 300);
   };
+
+  const isFlatSum = viewMode === 'FLAT_SUM';
 
   return (
     <div className="space-y-3 text-xs">
@@ -246,13 +112,40 @@ export default function RentComplianceReport({
             </h2>
             <p className="text-[11px] text-slate-500">
               {isMarathi
-                ? 'मुदत संपणारे करार, अपूर्ण कागदपत्रे व थकीत NOC'
-                : 'Track expiring leases, missing agreements/police verification & pending NOC'}
+                ? 'मुदत संपणारे करार, कागदपत्रे व Paid/Pending NOC'
+                : 'Track expiring leases, documents & Paid/Pending NOC'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('LIST');
+                setPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                viewMode === 'LIST' ? 'bg-slate-900 text-white' : 'text-slate-700'
+              }`}
+            >
+              {isMarathi ? 'सर्व नोंदी' : 'All Leases'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('FLAT_SUM');
+                setPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                viewMode === 'FLAT_SUM' ? 'bg-indigo-600 text-white' : 'text-slate-700'
+              }`}
+            >
+              {isMarathi ? 'Flat Sum' : 'Flat Wise'}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={handleExportExcel}
@@ -272,25 +165,33 @@ export default function RentComplianceReport({
         </div>
       </div>
 
-      {/* Filters */}
+      {/* Filters + Sort */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={isMarathi ? 'फ्लॅट, मालक किंवा भाडेकरू शोधा...' : 'Search flat, owner or tenant...'}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={
+              isMarathi ? 'फ्लॅट, मालक किंवा भाडेकरू शोधा...' : 'Search flat, owner or tenant...'
+            }
             className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white"
           />
         </div>
 
-        <div className="flex gap-1 flex-wrap">
-          {FILTERS.map((f) => (
+        <div className="flex gap-1 flex-wrap items-center">
+          {RENT_COMPLIANCE_FILTERS.map((f) => (
             <button
               key={f.key}
               type="button"
-              onClick={() => setChip(f.key)}
+              onClick={() => {
+                setChip(f.key);
+                setPage(1);
+              }}
               className={`px-2.5 py-1.5 rounded-xl font-extrabold cursor-pointer ${
                 chip === f.key
                   ? 'bg-indigo-600 text-white'
@@ -300,6 +201,28 @@ export default function RentComplianceReport({
               {isMarathi ? f.mr : f.en}
             </button>
           ))}
+
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-slate-200">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value);
+                setPage(1);
+              }}
+              className="bg-transparent font-bold text-slate-700 focus:outline-none cursor-pointer"
+            >
+              <option value="FLAT_ASC">
+                {isMarathi ? 'फ्लॅट क्र.' : 'Flat No'}
+              </option>
+              <option value="AMOUNT_DESC">
+                {isMarathi ? 'NOC रक्कम: जास्त → कमी' : 'NOC Amt: High → Low'}
+              </option>
+              <option value="AMOUNT_ASC">
+                {isMarathi ? 'NOC रक्कम: कमी → जास्त' : 'NOC Amt: Low → High'}
+              </option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -314,21 +237,12 @@ export default function RentComplianceReport({
           </div>
         </div>
 
-        <div className="rounded-2xl bg-orange-50 border border-orange-200 p-3">
-          <div className="text-[10px] font-extrabold text-orange-800 uppercase">
-            {isMarathi ? 'संपणारे / Expired' : 'Expiring / Expired'}
+        <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3">
+          <div className="text-[10px] font-extrabold text-emerald-800 uppercase">
+            {isMarathi ? 'NOC जमा (Paid)' : 'NOC Paid'}
           </div>
           <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
-            {fmtNum(metrics.expiringCount)}
-          </div>
-        </div>
-
-        <div className="rounded-2xl bg-purple-50 border border-purple-200 p-3">
-          <div className="text-[10px] font-extrabold text-purple-800 uppercase">
-            {isMarathi ? 'कागदपत्रे बाकी' : 'Missing Docs'}
-          </div>
-          <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
-            {fmtNum(metrics.missingDocCount)}
+            {fmtAmt(metrics.nocPaidAmt)}
           </div>
         </div>
 
@@ -340,82 +254,131 @@ export default function RentComplianceReport({
             {fmtAmt(metrics.nocPendingAmt)}
           </div>
         </div>
+
+        <div className="rounded-2xl bg-orange-50 border border-orange-200 p-3">
+          <div className="text-[10px] font-extrabold text-orange-800 uppercase">
+            {isMarathi ? 'Docs / Expiring' : 'Docs / Expiring'}
+          </div>
+          <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
+            {fmtNum(metrics.missingDocCount)} / {fmtNum(metrics.expiringCount)}
+          </div>
+        </div>
       </div>
 
       {/* Desktop Table */}
       <div className="hidden md:block bg-white rounded-2xl border border-slate-200 overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
-            <tr>
-              <th className="px-3.5 py-2.5">{isMarathi ? 'खोली' : 'Flat'}</th>
-              <th className="px-3.5 py-2.5">{isMarathi ? 'मालक / भाडेकरू' : 'Owner / Tenant'}</th>
-              <th className="px-3.5 py-2.5">{isMarathi ? 'मुदत समाप्ती' : 'End Date'}</th>
-              <th className="px-3.5 py-2.5 text-center">Agreement</th>
-              <th className="px-3.5 py-2.5 text-center">Police</th>
-              <th className="px-3.5 py-2.5 text-center">NOC</th>
-            </tr>
+            {isFlatSum ? (
+              <tr>
+                <th className="px-3.5 py-2.5">{isMarathi ? 'खोली' : 'Flat'}</th>
+                <th className="px-3.5 py-2.5 text-center">{isMarathi ? 'करार' : 'Leases'}</th>
+                <th className="px-3.5 py-2.5">{isMarathi ? 'मालक / भाडेकरू' : 'Owner / Tenant'}</th>
+                <th className="px-3.5 py-2.5 text-right">Paid NOC</th>
+                <th className="px-3.5 py-2.5 text-right">Pending NOC</th>
+                <th className="px-3.5 py-2.5 text-right">Total NOC</th>
+              </tr>
+            ) : (
+              <tr>
+                <th className="px-3.5 py-2.5">{isMarathi ? 'खोली' : 'Flat'}</th>
+                <th className="px-3.5 py-2.5">{isMarathi ? 'मालक / भाडेकरू' : 'Owner / Tenant'}</th>
+                <th className="px-3.5 py-2.5">{isMarathi ? 'मुदत समाप्ती' : 'End Date'}</th>
+                <th className="px-3.5 py-2.5 text-center">Agreement</th>
+                <th className="px-3.5 py-2.5 text-center">Police</th>
+                <th className="px-3.5 py-2.5 text-center">NOC</th>
+              </tr>
+            )}
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.length === 0 ? (
+            {paginatedRows.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-6 text-center text-slate-400">
                   {isMarathi ? 'कोणत्याही नोंदी नाहीत.' : 'No compliance records found.'}
                 </td>
               </tr>
             ) : (
-              rows.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50/70">
+              paginatedRows.map((r) => (
+                <tr
+                  key={r.id || r.flat_no}
+                  onClick={() => setInspectedRow(r)}
+                  className="hover:bg-indigo-50/40 cursor-pointer transition"
+                >
                   <td className="px-3.5 py-2.5 font-black text-slate-900 whitespace-nowrap">
                     {isMarathi ? 'रूम' : 'Flat'} {fmtNum(r.flat_no)}
                   </td>
-                  <td className="px-3.5 py-2.5">
-                    <div className="font-bold text-slate-900">{r.owner_name || '-'}</div>
-                    <div className="text-[10px] text-slate-500">
-                      {r.rent_person_name || (isMarathi ? 'भाडेकरू नोंद बाकी' : 'No tenant')}
-                    </div>
-                  </td>
-                  <td className="px-3.5 py-2.5 whitespace-nowrap">
-                    <div className="text-slate-800 font-semibold">
-                      {r.end_date ? formatShortDate(r.end_date) : '-'}
-                    </div>
-                    {r.isExpired ? (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-rose-700">
-                        <AlertCircle className="w-3 h-3" />
-                        Expired
-                      </span>
-                    ) : r.isExpiringSoon ? (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-orange-700">
-                        <Clock className="w-3 h-3" />
-                        {fmtNum(r.daysLeft)}d left
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-center font-bold">
-                    {r.agreementDone ? (
-                      <span className="text-emerald-700">✓</span>
-                    ) : (
-                      <span className="text-rose-600">✕</span>
-                    )}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-center font-bold">
-                    {r.policeDone ? (
-                      <span className="text-emerald-700">✓</span>
-                    ) : (
-                      <span className="text-rose-600">✕</span>
-                    )}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        r.nocPaid
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3 h-3" />
-                      {r.nocPaid ? 'Paid' : fmtAmt(r.noc_amount || 2000)}
-                    </span>
-                  </td>
+                  {isFlatSum ? (
+                    <>
+                      <td className="px-3.5 py-2.5 text-center font-bold text-slate-700 tabular-nums">
+                        {fmtNum(r.leaseCount)}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <div className="font-bold text-slate-900">{r.owner_name || '-'}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.rent_person_name || (isMarathi ? 'भाडेकरू नोंद बाकी' : 'No tenant')}
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                        {fmtAmt(r.paidNocAmt)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-rose-700 tabular-nums">
+                        {fmtAmt(r.pendingNocAmt)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                        {fmtAmt(r.totalNocAmt)}
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="px-3.5 py-2.5">
+                        <div className="font-bold text-slate-900">{r.owner_name || '-'}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.rent_person_name || (isMarathi ? 'भाडेकरू नोंद बाकी' : 'No tenant')}
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <div className="text-slate-800 font-semibold">
+                          {r.end_date ? formatDateShortSafe(r.end_date) : '-'}
+                        </div>
+                        {r.isExpired ? (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-rose-700">
+                            <AlertCircle className="w-3 h-3" />
+                            Expired
+                          </span>
+                        ) : r.isExpiringSoon ? (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-orange-700">
+                            <Clock className="w-3 h-3" />
+                            {fmtNum(r.daysLeft)}d left
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-center font-bold">
+                        {r.agreementDone ? (
+                          <span className="text-emerald-700">✓</span>
+                        ) : (
+                          <span className="text-rose-600">✕</span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-center font-bold">
+                        {r.policeDone ? (
+                          <span className="text-emerald-700">✓</span>
+                        ) : (
+                          <span className="text-rose-600">✕</span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            r.nocPaid
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          {r.nocPaid ? 'Paid' : fmtAmt(r.nocAmount)}
+                        </span>
+                      </td>
+                    </>
+                  )}
                 </tr>
               ))
             )}
@@ -425,16 +388,21 @@ export default function RentComplianceReport({
 
       {/* Mobile Cards */}
       <div className="md:hidden space-y-2">
-        {rows.length === 0 ? (
+        {paginatedRows.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-slate-400">
             {isMarathi ? 'कोणत्याही नोंदी नाहीत.' : 'No compliance records found.'}
           </div>
         ) : (
-          rows.map((r) => (
-            <div key={r.id} className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5">
+          paginatedRows.map((r) => (
+            <div
+              key={r.id || r.flat_no}
+              onClick={() => setInspectedRow(r)}
+              className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5 cursor-pointer"
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-black text-slate-900">
                   {isMarathi ? 'रूम' : 'Flat'} {fmtNum(r.flat_no)}
+                  {isFlatSum ? ` (${fmtNum(r.leaseCount)})` : ''}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -444,7 +412,11 @@ export default function RentComplianceReport({
                   }`}
                 >
                   <CheckCircle2 className="w-3 h-3" />
-                  {r.nocPaid ? 'Paid' : fmtAmt(r.noc_amount || 2000)}
+                  {isFlatSum
+                    ? fmtAmt(r.totalNocAmt)
+                    : r.nocPaid
+                    ? 'Paid'
+                    : fmtAmt(r.nocAmount)}
                 </span>
               </div>
 
@@ -453,33 +425,118 @@ export default function RentComplianceReport({
                 {r.rent_person_name ? ` • ${r.rent_person_name}` : ''}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
-                <span className="text-slate-600">
-                  End: <strong>{r.end_date ? formatShortDate(r.end_date) : '-'}</strong>
-                  {r.isExpired ? (
-                    <span className="ml-1.5 text-rose-700 font-extrabold">Expired</span>
-                  ) : r.isExpiringSoon ? (
-                    <span className="ml-1.5 text-orange-700 font-extrabold">
-                      {fmtNum(r.daysLeft)}d left
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] tabular-nums">
+                {isFlatSum ? (
+                  <>
+                    <span className="text-emerald-700 font-bold">
+                      Paid: {fmtAmt(r.paidNocAmt)}
                     </span>
-                  ) : null}
-                </span>
-
-                <span className="font-bold">
-                  Doc:{' '}
-                  <span className={r.agreementDone ? 'text-emerald-700' : 'text-rose-600'}>
-                    {r.agreementDone ? '✓' : '✕'}
-                  </span>{' '}
-                  • Police:{' '}
-                  <span className={r.policeDone ? 'text-emerald-700' : 'text-rose-600'}>
-                    {r.policeDone ? '✓' : '✕'}
-                  </span>
-                </span>
+                    <span className="text-rose-700 font-bold">
+                      Pending: {fmtAmt(r.pendingNocAmt)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-600">
+                      End: <strong>{r.end_date ? formatDateShortSafe(r.end_date) : '-'}</strong>
+                    </span>
+                    <span className="font-bold">
+                      Doc:{' '}
+                      <span className={r.agreementDone ? 'text-emerald-700' : 'text-rose-600'}>
+                        {r.agreementDone ? '✓' : '✕'}
+                      </span>{' '}
+                      • Police:{' '}
+                      <span className={r.policeDone ? 'text-emerald-700' : 'text-rose-600'}>
+                        {r.policeDone ? '✓' : '✕'}
+                      </span>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           ))
         )}
       </div>
+
+      {/* Pagination */}
+      {rows.length > RENT_COMPLIANCE_PAGE_SIZE && (
+        <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between tabular-nums">
+          <span className="text-[11px] font-bold text-slate-600">
+            {isMarathi
+              ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)} (${fmtNum(rows.length)} नोंदी)`
+              : `Page ${safePage} of ${totalPages} (${rows.length} rows)`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+            >
+              <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inspector Modal */}
+      {inspectedRow && (
+        <div
+          onMouseDown={() => setInspectedRow(null)}
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-3"
+        >
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-4 space-y-2 shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="font-extrabold text-slate-900">
+                Flat {fmtNum(inspectedRow.flat_no)} — Compliance Details
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedRow(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1 text-[11px] text-slate-700">
+              <div><strong>Owner:</strong> {inspectedRow.owner_name || '-'}</div>
+              <div><strong>Tenant:</strong> {inspectedRow.rent_person_name || '-'}</div>
+              {isFlatSum ? (
+                <>
+                  <div><strong>Leases:</strong> {fmtNum(inspectedRow.leaseCount)}</div>
+                  <div><strong>Paid NOC:</strong> {fmtAmt(inspectedRow.paidNocAmt)}</div>
+                  <div><strong>Pending NOC:</strong> {fmtAmt(inspectedRow.pendingNocAmt)}</div>
+                  <div><strong>Total NOC:</strong> {fmtAmt(inspectedRow.totalNocAmt)}</div>
+                </>
+              ) : (
+                <>
+                  <div><strong>FY:</strong> {inspectedRow.financial_year || '-'}</div>
+                  <div>
+                    <strong>Period:</strong> {formatDateShortSafe(inspectedRow.start_date)} →{' '}
+                    {formatDateShortSafe(inspectedRow.end_date)}
+                  </div>
+                  <div><strong>Agreement:</strong> {inspectedRow.agreementDone ? 'Submitted' : 'Pending'}</div>
+                  <div><strong>Police:</strong> {inspectedRow.policeDone ? 'Done' : 'Pending'}</div>
+                  <div><strong>NOC:</strong> {inspectedRow.nocPaid ? 'Paid' : `Pending (${fmtAmt(inspectedRow.nocAmount)})`}</div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

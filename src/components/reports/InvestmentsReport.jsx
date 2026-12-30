@@ -7,37 +7,19 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
-import { formatINR, formatShortDate, toMarathiDigits } from '../../utils/formatters';
+import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
 import { showSuccess, showWarning } from '../../utils/alert';
-
-function isClosedStatus(status) {
-  const s = String(status || '').trim().toLowerCase();
-  return s === 'closed' || s === 'matured' || s === 'completed' || s === 'inactive';
-}
-
-function formatDateShortSafe(d) {
-  try {
-    return formatShortDate(d);
-  } catch {
-    return String(d || '-');
-  }
-}
-
-function escapeHtml(val = '') {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function parseDateTimestamp(val) {
-  if (!val) return 0;
-  const t = new Date(val).getTime();
-  return Number.isFinite(t) ? t : 0;
-}
+import {
+  INVESTMENTS_PAGE_SIZE,
+  buildInvestmentsDataset,
+  buildInvestmentsExportRows,
+  formatDateShortSafe,
+} from '../../utils/reports/investmentsHelpers';
+import { buildInvestmentsPrintHtml } from '../../utils/reports/investmentsPrintHtml';
 
 export default function InvestmentsReport({
   investments = [],
@@ -47,144 +29,35 @@ export default function InvestmentsReport({
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'CLOSED'
+  const [page, setPage] = useState(1);
 
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
-  const investmentLedgerRows = useMemo(() => {
-    return (Array.isArray(records) ? records : []).filter((r) => {
-      if (!r || r.status === 'Deleted') return false;
-      const hay = `${r.category || ''} ${r.description || ''} ${r.note || ''}`.toLowerCase();
-      return (
-        hay.includes('invest') ||
-        hay.includes('fd') ||
-        hay.includes('deposit') ||
-        hay.includes('bond') ||
-        hay.includes('गुंतवणूक')
-      );
-    });
-  }, [records]);
-
-  const ledgerInvestmentTotal = useMemo(
+  const { sortedRows, ledgerInvestmentTotal, metrics } = useMemo(
     () =>
-      investmentLedgerRows.reduce((sum, r) => {
-        if (r.status === 'Pending' || r.status === 'Requested') return sum;
-        const amt = Number(r.amount) || 0;
-        return r.type === 'Expense' ? sum + amt : sum - amt;
-      }, 0),
-    [investmentLedgerRows]
+      buildInvestmentsDataset({
+        investments,
+        records,
+        search,
+        statusFilter,
+      }),
+    [investments, records, search, statusFilter]
   );
 
-  const sortedRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-
-    const enriched = (Array.isArray(investments) ? investments : []).map((inv) => {
-      const statusRaw = inv.inv_status ?? inv.status ?? 'ACTIVE';
-      const closed = isClosedStatus(statusRaw);
-
-      const invId = String(inv.inv_id || '').trim();
-      const invType = String(inv.inv_type || inv.type || 'FD').trim();
-      const bankName = String(inv.bank_name || inv.institution || inv.title || inv.name || '').trim();
-      const receiptNo = String(inv.fd_receipt_no || '').trim();
-      const holderName = String(inv.name_on_fd || '').trim();
-      const noteText = String(inv.inv_note || '').trim();
-
-      const title = [invId, invType].filter(Boolean).join(' • ') || bankName || '-';
-      const subtitle = [receiptNo, holderName].filter(Boolean).join(' • ') || noteText || '-';
-
-      const principal = Number(inv.principal_amount ?? inv.amount ?? 0) || 0;
-      const maturityAmt =
-        Number(inv.maturity_amount ?? inv.expected_maturity ?? principal) || principal;
-      const startDate = inv.start_date || inv.date || '';
-      const maturityDate = inv.maturity_date || inv.end_date || '';
-
-      const hasLedgerMatch = investmentLedgerRows.some((tx) => {
-        const txAmt = Math.abs(Number(tx.amount) || 0);
-        const txText = `${tx.category || ''} ${tx.description || ''} ${tx.note || ''}`.toLowerCase();
-        return (
-          Math.abs(txAmt - principal) <= 1 ||
-          (invId && txText.includes(invId.toLowerCase())) ||
-          (receiptNo && txText.includes(receiptNo.toLowerCase())) ||
-          (bankName && txText.includes(bankName.toLowerCase()))
-        );
-      });
-
-      return {
-        ...inv,
-        statusRaw,
-        closed,
-        invId,
-        invType,
-        bankName: bankName || '-',
-        receiptNo,
-        holderName,
-        title,
-        subtitle,
-        principal,
-        maturityAmt,
-        startDate,
-        maturityDate,
-        hasLedgerMatch,
-      };
-    });
-
-    return enriched
-      .filter((r) => {
-        if (statusFilter === 'ACTIVE' && r.closed) return false;
-        if (statusFilter === 'CLOSED' && !r.closed) return false;
-        if (!q) return true;
-        const hay = `${r.invId} ${r.invType} ${r.bankName} ${r.receiptNo} ${r.holderName} ${r.statusRaw}`.toLowerCase();
-        return hay.includes(q);
-      })
-      .sort((a, b) => {
-        // 1) Active first, Closed at bottom
-        if (a.closed !== b.closed) return a.closed ? 1 : -1;
-        // 2) Latest start_date first
-        const tA = parseDateTimestamp(a.startDate);
-        const tB = parseDateTimestamp(b.startDate);
-        if (tB !== tA) return tB - tA;
-        // 3) Deterministic tie-breaker
-        return String(b.id || b.invId || '').localeCompare(String(a.id || a.invId || ''));
-      });
-  }, [investments, investmentLedgerRows, statusFilter, search]);
-
-  const metrics = useMemo(() => {
-    const activeRows = sortedRows.filter((r) => !r.closed);
-    const closedRows = sortedRows.filter((r) => r.closed);
-
-    const activePrincipal = activeRows.reduce((s, r) => s + r.principal, 0);
-    const expectedMaturity = activeRows.reduce((s, r) => s + r.maturityAmt, 0);
-    const closedPrincipal = closedRows.reduce((s, r) => s + r.principal, 0);
-
-    return {
-      activeCount: activeRows.length,
-      closedCount: closedRows.length,
-      activePrincipal,
-      expectedMaturity,
-      closedPrincipal,
-      ledgerDiff: activePrincipal - ledgerInvestmentTotal,
-    };
-  }, [sortedRows, ledgerInvestmentTotal]);
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / INVESTMENTS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(() => {
+    const start = (safePage - 1) * INVESTMENTS_PAGE_SIZE;
+    return sortedRows.slice(start, start + INVESTMENTS_PAGE_SIZE);
+  }, [sortedRows, safePage]);
 
   const handleExportExcel = () => {
     if (sortedRows.length === 0) {
       showWarning(isMarathi ? 'एक्सपोर्टसाठी डेटा नाही' : 'No rows to export');
       return;
     }
-    const exportData = sortedRows.map((r) => ({
-      Inv_ID: r.invId || '-',
-      Type: r.invType || 'FD',
-      Bank_Name: r.bankName || '-',
-      Receipt_No: r.receiptNo || '-',
-      Name_On_FD: r.holderName || '-',
-      Status: r.statusRaw || (r.closed ? 'CLOSED' : 'ACTIVE'),
-      Start_Date: r.startDate || '',
-      Maturity_Date: r.maturityDate || '',
-      Interest_Rate: r.interest_rate ?? '',
-      Principal: r.principal,
-      Maturity_Amount: r.maturityAmt,
-      Ledger_Match: r.hasLedgerMatch ? 'Matched' : 'Check',
-    }));
+    const exportData = buildInvestmentsExportRows(sortedRows);
     const ok = exportRowsToExcelCsv(exportData, 'investments-report');
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
@@ -192,101 +65,34 @@ export default function InvestmentsReport({
   const handlePrint = () => {
     const win = window.open('', '_blank', 'width=1060,height=740');
     if (!win) return;
-    const stamp = formatReportTimestamp();
-
-    const bodyRows = sortedRows
-      .map(
-        (r) => `
-          <tr>
-            <td style="font-weight:700;">${escapeHtml(r.title)}</td>
-            <td>${escapeHtml(r.bankName)}</td>
-            <td>${escapeHtml(r.holderName || '-')}</td>
-            <td>${escapeHtml(r.startDate ? formatDateShortSafe(r.startDate) : '-')}</td>
-            <td>${escapeHtml(r.maturityDate ? formatDateShortSafe(r.maturityDate) : '-')}</td>
-            <td style="text-align:center;">${escapeHtml(r.statusRaw)}</td>
-            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.principal))}</td>
-            <td style="text-align:right;">${escapeHtml(formatINR(r.maturityAmt))}</td>
-          </tr>
-        `
-      )
-      .join('');
-
-    win.document.write(`
-      <!doctype html>
-      <html lang="mr">
-        <head>
-          <meta charset="utf-8" />
-          <title>Investments Report</title>
-          <style>
-            @page { size: A4 landscape; margin: 10mm; }
-            body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
-            h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
-            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
-            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
-            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
-            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
-            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
-            table { width:100%; border-collapse:collapse; font-size:11px; }
-            th, td { border:1px solid #cbd5e1; padding:6px; }
-            th { background:#f1f5f9; text-align:left; }
-            tr { break-inside:avoid; page-break-inside:avoid; }
-            .footer { margin-top:14px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
-          </style>
-        </head>
-        <body>
-          <h2>कोकण वैभव चाळ कमिटी — Investments &amp; Maturity Report</h2>
-          <div class="sub">Status Scope: ${escapeHtml(statusFilter)} • Rows: ${sortedRows.length}</div>
-          <div class="cards">
-            <div class="card">
-              <div class="card-lbl">Active Principal</div>
-              <div class="card-val">${escapeHtml(formatINR(metrics.activePrincipal))}</div>
-              <div class="card-sub">Count: ${metrics.activeCount}</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Expected Maturity</div>
-              <div class="card-val">${escapeHtml(formatINR(metrics.expectedMaturity))}</div>
-              <div class="card-sub">Active investments</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Ledger Investment Net</div>
-              <div class="card-val">${escapeHtml(formatINR(ledgerInvestmentTotal))}</div>
-              <div class="card-sub">Cashbook / Accounts</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Cross-Check Diff</div>
-              <div class="card-val">${escapeHtml(formatINR(metrics.ledgerDiff))}</div>
-              <div class="card-sub">Closed: ${metrics.closedCount}</div>
-            </div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Investment</th>
-                <th>Bank / Institution</th>
-                <th>Name on FD</th>
-                <th>Start Date</th>
-                <th>Maturity Date</th>
-                <th style="text-align:center;">Status</th>
-                <th style="text-align:right;">Principal</th>
-                <th style="text-align:right;">Maturity</th>
-              </tr>
-            </thead>
-            <tbody>${bodyRows}</tbody>
-          </table>
-          <div class="footer">
-            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
-            <span>Kokan Vaibhav Digital Society</span>
-          </div>
-        </body>
-      </html>
-    `);
+    const html = buildInvestmentsPrintHtml({
+      rows: sortedRows,
+      metrics,
+      ledgerInvestmentTotal,
+      statusFilter,
+      stamp: formatReportTimestamp(),
+      actorName,
+    });
+    win.document.write(html);
     win.document.close();
     win.focus();
     setTimeout(() => {
       win.print();
       win.close();
     }, 300);
+  };
+
+  const renderMaturityBadge = (badge) => {
+    if (!badge) return null;
+    const cls =
+      badge.tone === 'overdue'
+        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+        : 'bg-amber-100 text-amber-900 border border-amber-200';
+    return (
+      <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${cls}`}>
+        {badge.label}
+      </span>
+    );
   };
 
   return (
@@ -336,7 +142,10 @@ export default function InvestmentsReport({
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder={
               isMarathi
                 ? 'INV ID, बँक, पावती किंवा नाव शोधा...'
@@ -355,7 +164,10 @@ export default function InvestmentsReport({
             <button
               key={tab.k}
               type="button"
-              onClick={() => setStatusFilter(tab.k)}
+              onClick={() => {
+                setStatusFilter(tab.k);
+                setPage(1);
+              }}
               className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer ${
                 statusFilter === tab.k
                   ? 'bg-indigo-600 text-white'
@@ -407,8 +219,10 @@ export default function InvestmentsReport({
           <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">
             {fmtAmt(metrics.ledgerDiff)}
           </div>
-          <div className="text-[10px] text-slate-600">
-            {isMarathi ? `Closed: ${fmtNum(metrics.closedCount)}` : `Closed: ${metrics.closedCount}`}
+          <div className="text-[10px] text-slate-600 tabular-nums">
+            {isMarathi
+              ? `Closed: ${fmtNum(metrics.closedCount)} (${fmtAmt(metrics.closedPrincipal)})`
+              : `Closed: ${metrics.closedCount} (${fmtAmt(metrics.closedPrincipal)})`}
           </div>
         </div>
       </div>
@@ -419,22 +233,22 @@ export default function InvestmentsReport({
           <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
             <tr>
               <th className="px-3.5 py-2.5">{isMarathi ? 'तपशील' : 'Investment'}</th>
-              <th className="px-3 py-2.5">{isMarathi ? 'कालावधी' : 'Period'}</th>
-              <th className="px-3 py-2.5 text-center">{isMarathi ? 'स्थिती' : 'Status'}</th>
-              <th className="px-3 py-2.5 text-right">{isMarathi ? 'मुद्दल' : 'Principal'}</th>
-              <th className="px-3 py-2.5 text-right">Maturity</th>
+              <th className="px-3.5 py-2.5">{isMarathi ? 'कालावधी' : 'Period'}</th>
+              <th className="px-3.5 py-2.5 text-center">{isMarathi ? 'स्थिती' : 'Status'}</th>
+              <th className="px-3.5 py-2.5 text-right">{isMarathi ? 'मुद्दल' : 'Principal'}</th>
+              <th className="px-3.5 py-2.5 text-right">Maturity</th>
               <th className="px-3.5 py-2.5 text-center">Ledger</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {sortedRows.length === 0 ? (
+            {paginatedRows.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-6 text-center text-slate-400">
                   {isMarathi ? 'गुंतवणूक नोंदी नाहीत.' : 'No investment records found.'}
                 </td>
               </tr>
             ) : (
-              sortedRows.map((r) => (
+              paginatedRows.map((r) => (
                 <tr
                   key={r.id || r.title}
                   className={r.closed ? 'bg-slate-50/70 text-slate-500' : 'hover:bg-slate-50/70'}
@@ -445,25 +259,28 @@ export default function InvestmentsReport({
                       {r.bankName} • {r.subtitle}
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap text-slate-700">
+                  <td className="px-3.5 py-2.5 whitespace-nowrap text-slate-700">
                     {r.startDate ? formatDateShortSafe(r.startDate) : '-'} →{' '}
                     {r.maturityDate ? formatDateShortSafe(r.maturityDate) : '-'}
                   </td>
-                  <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        r.closed
-                          ? 'bg-slate-200 text-slate-700'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {r.statusRaw}
-                    </span>
+                  <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          r.closed
+                            ? 'bg-slate-200 text-slate-700'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {r.statusRaw}
+                      </span>
+                      {renderMaturityBadge(r.maturityBadge)}
+                    </div>
                   </td>
-                  <td className="px-3 py-2.5 text-right font-black text-slate-900 tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right font-black text-slate-900 tabular-nums">
                     {fmtAmt(r.principal)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-bold text-slate-700 tabular-nums">
+                  <td className="px-3.5 py-2.5 text-right font-bold text-slate-700 tabular-nums">
                     {fmtAmt(r.maturityAmt)}
                   </td>
                   <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
@@ -488,12 +305,12 @@ export default function InvestmentsReport({
 
       {/* Mobile Cards */}
       <div className="md:hidden space-y-2">
-        {sortedRows.length === 0 ? (
+        {paginatedRows.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 text-center text-slate-400">
             {isMarathi ? 'गुंतवणूक नोंदी नाहीत.' : 'No investment records found.'}
           </div>
         ) : (
-          sortedRows.map((r) => (
+          paginatedRows.map((r) => (
             <div
               key={r.id || r.title}
               className={`rounded-2xl border p-3 space-y-1.5 ${
@@ -509,15 +326,18 @@ export default function InvestmentsReport({
                     {r.bankName} • {r.subtitle}
                   </div>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
-                    r.closed
-                      ? 'bg-slate-200 text-slate-700'
-                      : 'bg-emerald-100 text-emerald-800'
-                  }`}
-                >
-                  {r.statusRaw}
-                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      r.closed
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {r.statusRaw}
+                  </span>
+                  {renderMaturityBadge(r.maturityBadge)}
+                </div>
               </div>
 
               <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
@@ -544,6 +364,37 @@ export default function InvestmentsReport({
           ))
         )}
       </div>
+
+      {/* Pagination */}
+      {sortedRows.length > INVESTMENTS_PAGE_SIZE && (
+        <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between tabular-nums">
+          <span className="text-[11px] font-bold text-slate-600">
+            {isMarathi
+              ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)} (${fmtNum(sortedRows.length)} नोंदी)`
+              : `Page ${safePage} of ${totalPages} (${sortedRows.length} rows)`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+            >
+              <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

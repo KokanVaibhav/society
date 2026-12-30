@@ -6,9 +6,12 @@ import {
   Plus,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Layers,
   Download,
   Printer,
+  Wallet,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
@@ -19,7 +22,6 @@ import {
   DATA_MIN_YEAR,
   DEFAULT_EXPENSE_CATEGORIES,
   DEFAULT_INCOME_CATEGORIES,
-  PAGE_SIZE,
   SOCIETY_ROOMS_88,
   buildEmptyEntryForm,
   computeAccountsSummary,
@@ -38,6 +40,7 @@ import {
   normalizeTransactionRef,
   toProperCase,
 } from '../../utils/accountsHelpers';
+import { buildCustodyDataset } from '../../utils/reports/custodyHelpers';
 import AccountsSummaryCards from '../../components/accounts/AccountsSummaryCards';
 import AccountsFilterBar from '../../components/accounts/AccountsFilterBar';
 import AccountsEntryRow from '../../components/accounts/AccountsEntryRow';
@@ -46,6 +49,8 @@ import BulkFeeModal from '../../components/accounts/BulkFeeModal';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { buildAccountsPrintHtml, exportRowsToExcelCsv } from '../../utils/reportExportUtils';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
+
+const ACCOUNTS_PAGE_SIZE = 10;
 
 function normalizeEndpointCode(val) {
   return String(val || '').trim().toUpperCase();
@@ -60,11 +65,13 @@ export default function AccountsPage() {
   const isSuperadmin = activeRole === ROLES.SUPERADMIN || normalizedRole === 'SUPERADMIN';
   const canEditAccounts = isSuperadmin || Boolean(canEdit('accounts'));
   const canApproveAccounts = isSuperadmin || Boolean(canApprove('accounts'));
+  const hasCustodyAccess = isSuperadmin || canEditAccounts || canApproveAccounts;
 
   const actorEmail = user?.email || profile?.email || activeRole || 'Admin';
   const actorId = user?.id || null;
 
   const [entries, setEntries] = useState([]);
+  const [openingRows, setOpeningRows] = useState([]);
   const [profilesByEmail, setProfilesByEmail] = useState({});
   const [profilesById, setProfilesById] = useState({});
   const [societyFlats, setSocietyFlats] = useState(SOCIETY_ROOMS_88);
@@ -78,8 +85,8 @@ export default function AccountsPage() {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [accountFilter, setAccountFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState(() => String(getSystemYear()));
-  const [paymentYearFilter, setPaymentYearFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState('ALL');
+  const [paymentYearFilter, setPaymentYearFilter] = useState(() => String(getSystemYear()));
   const [userFilter, setUserFilter] = useState('ALL');
   const [page, setPage] = useState(1);
 
@@ -133,11 +140,13 @@ export default function AccountsPage() {
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
-    const [{ data, error }, { data: flatRows }, { data: profileRows }] = await Promise.all([
-      fetchAllSocietyAccounts(),
-      supabase.from('user_flats').select('flat_no'),
-      supabase.from('user_profiles').select('id, email, full_name'),
-    ]);
+    const [{ data, error }, { data: flatRows }, { data: profileRows }, { data: balRows }] =
+      await Promise.all([
+        fetchAllSocietyAccounts(),
+        supabase.from('user_flats').select('flat_no'),
+        supabase.from('user_profiles').select('id, email, full_name'),
+        supabase.from('opening_balances').select('*').order('fiscal_year', { ascending: false }),
+      ]);
 
     setLoading(false);
     if (error) {
@@ -145,6 +154,7 @@ export default function AccountsPage() {
       return;
     }
     setEntries(Array.isArray(data) ? data : []);
+    setOpeningRows(Array.isArray(balRows) ? balRows : []);
 
     if (Array.isArray(profileRows)) {
       const byEmail = {};
@@ -167,6 +177,36 @@ export default function AccountsPage() {
   useEffect(() => {
     loadEntries();
   }, [loadEntries]);
+
+  const myCustody = useMemo(() => {
+    if (!hasCustodyAccess || entries.length === 0) return null;
+
+    const { custodyRows } = buildCustodyDataset({
+      records: entries,
+      openingRows,
+      yearFilter: 'ALL',
+      paymentYearFilter: paymentYearFilter !== 'ALL' ? paymentYearFilter : 'ALL',
+      statusFilter: 'ALL',
+      profilesByEmail,
+      profilesById,
+    });
+
+    const emailKey = normalizeKey(user?.email || profile?.email);
+    const idKey = normalizeKey(actorId);
+    const nameKey = normalizeKey(profile?.full_name);
+
+    const matched = custodyRows.find((r) => {
+      const k = normalizeKey(r.userKey);
+      const u = normalizeKey(r.user);
+      if (idKey && k === idKey) return true;
+      if (emailKey && k === emailKey) return true;
+      if (nameKey && (u === nameKey || k === nameKey)) return true;
+      return false;
+    });
+
+    if (!matched || Number(matched.cashInHand || 0) === 0) return null;
+    return matched;
+  }, [hasCustodyAccess, entries, openingRows, paymentYearFilter, profilesByEmail, profilesById, user?.email, profile?.email, profile?.full_name, actorId]);
 
   const sortedFlats = useMemo(
     () =>
@@ -335,12 +375,12 @@ export default function AccountsPage() {
     };
   }, [filteredEntries]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / ACCOUNTS_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
 
   const paginatedEntries = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return filteredEntries.slice(start, start + PAGE_SIZE);
+    const start = (safePage - 1) * ACCOUNTS_PAGE_SIZE;
+    return filteredEntries.slice(start, start + ACCOUNTS_PAGE_SIZE);
   }, [filteredEntries, safePage]);
 
   useEffect(() => {
@@ -375,8 +415,8 @@ export default function AccountsPage() {
     setModeBucket('ALL');
     setTypeFilter('ALL');
     setStatusFilter('ALL');
-    setYearFilter(String(getSystemYear()));
-    setPaymentYearFilter('ALL');
+    setYearFilter('ALL');
+    setPaymentYearFilter(String(getSystemYear()));
   };
 
   const handleExportExcel = () => {
@@ -404,7 +444,10 @@ export default function AccountsPage() {
       Note: r.note || '',
     }));
 
-    const ok = exportRowsToExcelCsv(rows, `accounts-${yearFilter || 'all'}`);
+    const ok = exportRowsToExcelCsv(
+      rows,
+      `accounts-pay-${paymentYearFilter || yearFilter || 'all'}`
+    );
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
@@ -584,6 +627,7 @@ export default function AccountsPage() {
   };
 
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
+  const fmtAmt = (val) => formatINR(val, { marathiDigits: isMarathi });
 
   return (
     <div className="space-y-2 sm:space-y-2.5">
@@ -640,6 +684,50 @@ export default function AccountsPage() {
           )}
         </div>
       </div>
+
+      {/* Login User Own Cash in Hand Strip (only if access + non-zero balance) */}
+      {myCustody && (
+        <div
+          className={`rounded-xl sm:rounded-2xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums ${
+            myCustody.cashInHand < 0
+              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Wallet
+              className={`w-4 h-4 shrink-0 ${
+                myCustody.cashInHand < 0 ? 'text-rose-700' : 'text-amber-700'
+              }`}
+            />
+            <div className="min-w-0">
+              <span className="font-extrabold">
+                {isMarathi ? 'तुमचा रोख ताबा (Cash in Hand):' : 'Your Cash in Hand:'}{' '}
+              </span>
+              <span className="font-black text-sm">{fmtAmt(myCustody.cashInHand)}</span>
+              <span className="text-[11px] opacity-80 ml-2">
+                {paymentYearFilter !== 'ALL' ? `(Pay ${fmtNum(paymentYearFilter)})` : '(All)'}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setUserFilter((prev) => (prev === myCustody.userKey ? 'ALL' : myCustody.userKey))
+            }
+            className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-current/20 text-[11px] font-bold cursor-pointer"
+          >
+            {userFilter === myCustody.userKey
+              ? isMarathi
+                ? 'सर्व नोंदी'
+                : 'All Users'
+              : isMarathi
+              ? 'माझ्या नोंदी'
+              : 'My Entries'}
+          </button>
+        </div>
+      )}
 
       <AccountsSummaryCards
         summary={summary}
@@ -721,13 +809,23 @@ export default function AccountsPage() {
 
       {/* Pagination Bar */}
       {filteredEntries.length > 0 && (
-        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-2 text-xs tabular-nums">
           <span className="text-slate-600 font-semibold">
             {isMarathi
-              ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)}`
-              : `Page ${safePage} of ${totalPages}`}
+              ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)} (${fmtNum(ACCOUNTS_PAGE_SIZE)}/पान)`
+              : `Page ${safePage} of ${totalPages} (${ACCOUNTS_PAGE_SIZE}/page)`}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage(1)}
+              className="inline-flex items-center gap-0.5 px-2 py-1 sm:px-2.5 rounded-lg sm:rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              title={isMarathi ? 'पहिले पान' : 'First page'}
+            >
+              <ChevronsLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isMarathi ? 'पहिले' : 'First'}</span>
+            </button>
             <button
               type="button"
               disabled={safePage <= 1}
@@ -745,6 +843,16 @@ export default function AccountsPage() {
             >
               <span>{isMarathi ? 'पुढे' : 'Next'}</span>
               <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage(totalPages)}
+              className="inline-flex items-center gap-0.5 px-2 py-1 sm:px-2.5 rounded-lg sm:rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              title={isMarathi ? 'शेवटचे पान' : 'Last page'}
+            >
+              <span className="hidden sm:inline">{isMarathi ? 'शेवटचे' : 'Last'}</span>
+              <ChevronsRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

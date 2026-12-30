@@ -1,28 +1,24 @@
 // src/components/reports/FlatDuesMatrixReport.jsx
 import React, { useMemo, useState } from 'react';
-import { Building2, Download, Printer, Search } from 'lucide-react';
-import { formatINR, toMarathiDigits } from '../../utils/formatters';
+import {
+  Building2,
+  Download,
+  Printer,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpDown,
+  X,
+} from 'lucide-react';
+import { formatINR, formatShortDate, toMarathiDigits } from '../../utils/formatters';
 import { exportRowsToExcelCsv, formatReportTimestamp } from '../../utils/reportExportUtils';
 import { showSuccess, showWarning } from '../../utils/alert';
-
-function isCashMode(mode) {
-  const m = String(mode || '').trim().toLowerCase();
-  return m === 'cash' || m === 'रोख';
-}
-
-function getStrictColumnYear(row, field) {
-  const val = row?.[field];
-  if (val === null || val === undefined) return '';
-  return String(val).trim();
-}
-
-function escapeHtml(val = '') {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import {
+  FLAT_DUES_PAGE_SIZE,
+  buildFlatDuesDataset,
+  buildFlatDuesExportRows,
+} from '../../utils/reports/flatDuesHelpers';
+import { buildFlatDuesPrintHtml } from '../../utils/reports/flatDuesPrintHtml';
 
 export default function FlatDuesMatrixReport({
   records = [],
@@ -33,221 +29,76 @@ export default function FlatDuesMatrixReport({
   actorName = 'Admin',
 }) {
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState('FLOOR'); // 'FLOOR' | 'FLAT'
+  const [sortBy, setSortBy] = useState('FLAT_ASC');
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [flatPage, setFlatPage] = useState(1);
+  const [floorPage, setFloorPage] = useState(1);
+  const [inspectedFlat, setInspectedFlat] = useState(null);
+  const [inspectorTab, setInspectorTab] = useState('PENDING'); // 'PENDING' | 'ALL'
 
   const fmtAmt = (v) => formatINR(v, { marathiDigits: isMarathi });
   const fmtNum = (v) => (isMarathi ? toMarathiDigits(v) : String(v ?? ''));
 
-  const flatRows = useMemo(() => {
-    const map = new Map();
-
-    (Array.isArray(records) ? records : []).forEach((r) => {
-      if (!r || r.type !== 'Income' || r.status === 'Deleted') return;
-      if (statusFilter !== 'ALL' && r.status !== statusFilter) return;
-
-      const flatNo = String(r.flat_no || '').trim();
-      if (!flatNo) return;
-
-      const rowYear = getStrictColumnYear(r, 'year');
-      const rowPayYear = getStrictColumnYear(r, 'payment_year');
-
-      // Strict AND combination on year & payment_year columns (no date fallback)
-      if (yearFilter !== 'ALL' && rowYear !== String(yearFilter).trim()) return;
-      if (
-        paymentYearFilter !== 'ALL' &&
-        rowPayYear !== String(paymentYearFilter).trim()
-      ) {
-        return;
-      }
-
-      if (!map.has(flatNo)) {
-        map.set(flatNo, {
-          flatNo,
-          paidCash: 0,
-          paidOnline: 0,
-          requestedTotal: 0,
-          pendingTotal: 0,
-          billCount: 0,
-        });
-      }
-
-      const row = map.get(flatNo);
-      const amt = Number(r.amount) || 0;
-      row.billCount += 1;
-
-      if (r.status === 'Paid') {
-        if (isCashMode(r.mode)) row.paidCash += amt;
-        else row.paidOnline += amt;
-      } else if (r.status === 'Requested') {
-        row.requestedTotal += amt;
-      } else if (r.status === 'Pending') {
-        row.pendingTotal += amt;
-      }
-    });
-
-    const q = search.trim().toLowerCase().replace(/^(flat|rm|room|फ्लॅट)\s*/i, '');
-
-    return Array.from(map.values())
-      .map((r) => {
-        const paidTotal = r.paidCash + r.paidOnline;
-        const billedTotal = paidTotal + r.requestedTotal + r.pendingTotal;
-        return {
-          ...r,
-          paidTotal,
-          billedTotal,
-        };
-      })
-      .filter((r) =>
-        !q ? true : r.flatNo.toLowerCase() === q || r.flatNo.toLowerCase().includes(q)
-      )
-      .sort((a, b) => {
-        const numCmp = a.flatNo.localeCompare(b.flatNo, undefined, { numeric: true });
-        if (numCmp !== 0) return numCmp;
-        return b.billCount - a.billCount;
-      });
-  }, [records, yearFilter, paymentYearFilter, statusFilter, search]);
-
-  const totals = useMemo(() => {
-    return flatRows.reduce(
-      (acc, r) => ({
-        paidCash: acc.paidCash + r.paidCash,
-        paidOnline: acc.paidOnline + r.paidOnline,
-        paidTotal: acc.paidTotal + r.paidTotal,
-        requestedTotal: acc.requestedTotal + r.requestedTotal,
-        pendingTotal: acc.pendingTotal + r.pendingTotal,
-        billCount: acc.billCount + r.billCount,
+  const { flatRows, floorPages, totals } = useMemo(
+    () =>
+      buildFlatDuesDataset({
+        records,
+        yearFilter,
+        paymentYearFilter,
+        statusFilter,
+        search,
+        onlyPending,
+        sortBy,
       }),
-      {
-        paidCash: 0,
-        paidOnline: 0,
-        paidTotal: 0,
-        requestedTotal: 0,
-        pendingTotal: 0,
-        billCount: 0,
-      }
-    );
-  }, [flatRows]);
+    [records, yearFilter, paymentYearFilter, statusFilter, search, onlyPending, sortBy]
+  );
+
+  const totalFlatPages = Math.max(1, Math.ceil(flatRows.length / FLAT_DUES_PAGE_SIZE));
+  const safeFlatPage = Math.min(flatPage, totalFlatPages);
+  const paginatedFlatRows = useMemo(() => {
+    const start = (safeFlatPage - 1) * FLAT_DUES_PAGE_SIZE;
+    return flatRows.slice(start, start + FLAT_DUES_PAGE_SIZE);
+  }, [flatRows, safeFlatPage]);
+
+  const totalFloorPages = Math.max(1, floorPages.length);
+  const safeFloorPage = Math.min(floorPage, totalFloorPages);
+  const activeFloorGroup = floorPages[safeFloorPage - 1] || null;
+
+  const openFlatInspector = (flatRow) => {
+    setInspectedFlat(flatRow);
+    setInspectorTab(flatRow.pendingItems?.length > 0 ? 'PENDING' : 'ALL');
+  };
 
   const handleExportExcel = () => {
     if (flatRows.length === 0) {
       showWarning(isMarathi ? 'एक्सपोर्टसाठी डेटा नाही' : 'No rows to export');
       return;
     }
-    const exportData = flatRows.map((r) => ({
-      Flat_No: r.flatNo,
-      Bills: r.billCount,
-      Paid_Cash: r.paidCash,
-      Paid_Online: r.paidOnline,
-      Paid_Total: r.paidTotal,
-      Requested: r.requestedTotal,
-      Pending: r.pendingTotal,
-      Billed_Total: r.billedTotal,
-    }));
-    const ok = exportRowsToExcelCsv(exportData, 'flat-wise-dues-matrix');
+    const exportData = buildFlatDuesExportRows(flatRows);
+    const ok = exportRowsToExcelCsv(
+      exportData,
+      viewMode === 'FLOOR' ? 'floor-wise-dues-matrix' : 'flat-wise-dues-matrix'
+    );
     if (ok) showSuccess(isMarathi ? 'Excel/CSV डाउनलोड झाले' : 'Excel/CSV Exported');
   };
 
   const handlePrint = () => {
     const win = window.open('', '_blank', 'width=980,height=740');
     if (!win) return;
-    const stamp = formatReportTimestamp();
-
-    const bodyRows = flatRows
-      .map(
-        (r) => `
-          <tr>
-            <td style="font-weight:800;">Flat ${escapeHtml(r.flatNo)}</td>
-            <td style="text-align:center;">${escapeHtml(r.billCount)}</td>
-            <td style="text-align:right;">${escapeHtml(formatINR(r.paidCash))}</td>
-            <td style="text-align:right;">${escapeHtml(formatINR(r.paidOnline))}</td>
-            <td style="text-align:right; font-weight:700;">${escapeHtml(formatINR(r.paidTotal))}</td>
-            <td style="text-align:right;">${escapeHtml(formatINR(r.requestedTotal))}</td>
-            <td style="text-align:right; font-weight:800;">${escapeHtml(formatINR(r.pendingTotal))}</td>
-          </tr>
-        `
-      )
-      .join('');
-
-    win.document.write(`
-      <!doctype html>
-      <html lang="mr">
-        <head>
-          <meta charset="utf-8" />
-          <title>Flat-wise Dues Matrix</title>
-          <style>
-            @page { size: A4 portrait; margin: 12mm; }
-            body { font-family: 'Noto Sans Devanagari', Arial, sans-serif; color:#0f172a; margin:0; }
-            h2 { margin:0 0 2px; color:#1e3a8a; font-size:18px; }
-            .sub { font-size:11px; color:#475569; margin-bottom:10px; }
-            .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:12px; }
-            .card { border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; background:#f8fafc; }
-            .card-lbl { font-size:9px; font-weight:700; color:#475569; text-transform:uppercase; }
-            .card-val { font-size:13px; font-weight:900; color:#0f172a; margin-top:2px; }
-            .card-sub { font-size:9px; color:#64748b; margin-top:2px; }
-            table { width:100%; border-collapse:collapse; font-size:11px; }
-            th, td { border:1px solid #cbd5e1; padding:6px; }
-            th { background:#f1f5f9; text-align:left; }
-            tfoot td { background:#e2e8f0; font-weight:900; }
-            tr { break-inside:avoid; page-break-inside:avoid; }
-            .footer { margin-top:16px; font-size:9px; color:#64748b; display:flex; justify-content:space-between; }
-          </style>
-        </head>
-        <body>
-          <h2>कोकण वैभव चाळ कमिटी — Flat-wise Dues &amp; Collection Matrix (All Flats)</h2>
-          <div class="sub">Year: ${escapeHtml(yearFilter)} • Pay Yr: ${escapeHtml(paymentYearFilter)} • Status: ${escapeHtml(statusFilter)}</div>
-          <div class="cards">
-            <div class="card">
-              <div class="card-lbl">Total Paid</div>
-              <div class="card-val">${escapeHtml(formatINR(totals.paidTotal))}</div>
-              <div class="card-sub">Cash: ${escapeHtml(formatINR(totals.paidCash))} • Online: ${escapeHtml(formatINR(totals.paidOnline))}</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Requested</div>
-              <div class="card-val">${escapeHtml(formatINR(totals.requestedTotal))}</div>
-              <div class="card-sub">Awaiting approval</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Total Pending</div>
-              <div class="card-val">${escapeHtml(formatINR(totals.pendingTotal))}</div>
-              <div class="card-sub">Unpaid dues</div>
-            </div>
-            <div class="card">
-              <div class="card-lbl">Flats Listed</div>
-              <div class="card-val">${flatRows.length}</div>
-              <div class="card-sub">Bills: ${totals.billCount}</div>
-            </div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Flat</th>
-                <th style="text-align:center;">Bills</th>
-                <th style="text-align:right;">Cash</th>
-                <th style="text-align:right;">Online</th>
-                <th style="text-align:right;">Paid Total</th>
-                <th style="text-align:right;">Requested</th>
-                <th style="text-align:right;">Pending</th>
-              </tr>
-            </thead>
-            <tbody>${bodyRows}</tbody>
-            <tfoot>
-              <tr>
-                <td>TOTAL (${flatRows.length})</td>
-                <td style="text-align:center;">${totals.billCount}</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidCash))}</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidOnline))}</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(totals.paidTotal))}</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(totals.requestedTotal))}</td>
-                <td style="text-align:right;">${escapeHtml(formatINR(totals.pendingTotal))}</td>
-              </tr>
-            </tfoot>
-          </table>
-          <div class="footer">
-            <span>Date &amp; Time: ${escapeHtml(stamp)} • Printed by: ${escapeHtml(actorName)}</span>
-            <span>Kokan Vaibhav Digital Society</span>
-          </div>
-        </body>
-      </html>
-    `);
+    const html = buildFlatDuesPrintHtml({
+      viewMode,
+      rows: flatRows,
+      floorPages,
+      totals,
+      yearFilter,
+      paymentYearFilter,
+      statusFilter,
+      sortBy,
+      stamp: formatReportTimestamp(),
+      actorName,
+    });
+    win.document.write(html);
     win.document.close();
     win.focus();
     setTimeout(() => {
@@ -255,6 +106,127 @@ export default function FlatDuesMatrixReport({
       win.close();
     }, 300);
   };
+
+  const renderRowsTable = (rowsToRender, footerTotals, footerLabel) => (
+    <>
+      <div className="hidden md:block bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
+            <tr>
+              <th className="px-3.5 py-2.5">{isMarathi ? 'फ्लॅट' : 'Flat'}</th>
+              <th className="px-3.5 py-2.5 text-center">{isMarathi ? 'बिले' : 'Bills'}</th>
+              <th className="px-3.5 py-2.5 text-right">Cash</th>
+              <th className="px-3.5 py-2.5 text-right">Online</th>
+              <th className="px-3.5 py-2.5 text-right">Paid Total</th>
+              <th className="px-3.5 py-2.5 text-right">Requested</th>
+              <th className="px-3.5 py-2.5 text-right">Pending</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rowsToRender.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="p-6 text-center text-slate-400">
+                  {isMarathi ? 'कोणताही फ्लॅट डेटा नाही.' : 'No flat dues records found.'}
+                </td>
+              </tr>
+            ) : (
+              rowsToRender.map((r) => (
+                <tr
+                  key={r.flatNo}
+                  onClick={() => openFlatInspector(r)}
+                  className="hover:bg-indigo-50/50 cursor-pointer transition"
+                >
+                  <td className="px-3.5 py-2.5 font-black text-slate-900">
+                    <div>{isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}</div>
+                    {r.pendingYears?.length > 0 && (
+                      <div className="text-[10px] font-bold text-rose-600">
+                        Due Yr: {r.pendingYears.map((y) => fmtNum(y)).join(', ')}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-center text-slate-600 tabular-nums">
+                    {fmtNum(r.billCount)}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
+                    {fmtAmt(r.paidCash)}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
+                    {fmtAmt(r.paidOnline)}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
+                    {fmtAmt(r.paidTotal)}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-right text-amber-700 font-semibold tabular-nums">
+                    {fmtAmt(r.requestedTotal)}
+                  </td>
+                  <td className="px-3.5 py-2.5 text-right text-rose-700 font-black tabular-nums">
+                    {fmtAmt(r.pendingTotal)}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+          {rowsToRender.length > 0 && footerTotals && (
+            <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900 tabular-nums">
+              <tr>
+                <td className="px-3.5 py-2.5">
+                  {footerLabel} ({fmtNum(rowsToRender.length)})
+                </td>
+                <td className="px-3.5 py-2.5 text-center">{fmtNum(footerTotals.billCount)}</td>
+                <td className="px-3.5 py-2.5 text-right">{fmtAmt(footerTotals.paidCash)}</td>
+                <td className="px-3.5 py-2.5 text-right">{fmtAmt(footerTotals.paidOnline)}</td>
+                <td className="px-3.5 py-2.5 text-right text-emerald-800">
+                  {fmtAmt(footerTotals.paidTotal)}
+                </td>
+                <td className="px-3.5 py-2.5 text-right text-amber-800">
+                  {fmtAmt(footerTotals.requestedTotal)}
+                </td>
+                <td className="px-3.5 py-2.5 text-right text-rose-800">
+                  {fmtAmt(footerTotals.pendingTotal)}
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+
+      <div className="md:hidden space-y-2">
+        {rowsToRender.map((r) => (
+          <div
+            key={r.flatNo}
+            onClick={() => openFlatInspector(r)}
+            className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5 cursor-pointer active:bg-indigo-50/40"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-black text-slate-900">
+                {isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}
+              </span>
+              <span className="font-black text-rose-700 tabular-nums">
+                Pending: {fmtAmt(r.pendingTotal)}
+              </span>
+            </div>
+            {r.pendingYears?.length > 0 && (
+              <div className="text-[10px] font-bold text-rose-600">
+                Due Yr: {r.pendingYears.map((y) => fmtNum(y)).join(', ')}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-700 tabular-nums">
+              <div>Paid: <strong>{fmtAmt(r.paidTotal)}</strong></div>
+              <div>Requested: <strong>{fmtAmt(r.requestedTotal)}</strong></div>
+              <div>Cash: <strong>{fmtAmt(r.paidCash)}</strong></div>
+              <div>Online: <strong>{fmtAmt(r.paidOnline)}</strong></div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+
+  const inspectorList = inspectedFlat
+    ? inspectorTab === 'PENDING'
+      ? inspectedFlat.items.filter((it) => it.status === 'Pending' || it.status === 'Requested')
+      : inspectedFlat.items
+    : [];
 
   return (
     <div className="space-y-3 text-xs">
@@ -267,18 +239,49 @@ export default function FlatDuesMatrixReport({
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
               {isMarathi
-                ? 'फ्लॅटनिहाय देयके व जमा मॅट्रिक्स (सर्व फ्लॅट्स)'
-                : 'Flat-wise Dues & Collection Matrix (All Flats)'}
+                ? 'फ्लॅटनिहाय व मजल्यानिहाय देयके मॅट्रिक्स'
+                : 'Flat-wise & Floor-wise Dues Matrix'}
             </h2>
             <p className="text-[11px] text-slate-500">
-              {isMarathi
-                ? 'प्रत्येक फ्लॅटचा Cash, Online, Requested व Pending थकबाकी अहवाल'
-                : 'Per-flat breakdown of paid cash/online, requested & pending dues'}
+              {paymentYearFilter !== 'ALL'
+                ? isMarathi
+                  ? `Pay Yr ${fmtNum(paymentYearFilter)} लागू • तपशिलासाठी फ्लॅटवर क्लिक करा`
+                  : `Pay Yr ${paymentYearFilter} active • Click any flat to inspect dues`
+                : isMarathi
+                ? 'तपशिलासाठी कोणत्याही फ्लॅटवर क्लिक करा'
+                : 'Click any flat row to inspect pending items & years'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('FLOOR');
+                setFloorPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                viewMode === 'FLOOR' ? 'bg-indigo-600 text-white' : 'text-slate-700'
+              }`}
+            >
+              Floor Wise
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('FLAT');
+                setFlatPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                viewMode === 'FLAT' ? 'bg-slate-900 text-white' : 'text-slate-700'
+              }`}
+            >
+              Flat Wise
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={handleExportExcel}
@@ -298,16 +301,67 @@ export default function FlatDuesMatrixReport({
         </div>
       </div>
 
-      {/* Search */}
-      <div className="relative max-w-sm">
-        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={isMarathi ? 'फ्लॅट नंबर शोधा...' : 'Search flat number...'}
-          className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-        />
+      {/* Search + Sort + Pending Pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setFlatPage(1);
+              setFloorPage(1);
+            }}
+            placeholder={isMarathi ? 'फ्लॅट नंबर शोधा...' : 'Search flat number...'}
+            className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyPending}
+              onChange={(e) => {
+                setOnlyPending(e.target.checked);
+                setFlatPage(1);
+                setFloorPage(1);
+              }}
+              className="rounded border-slate-300"
+            />
+            <span>{isMarathi ? 'फक्त Pending > 0' : 'Only Pending > 0'}</span>
+          </label>
+
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-slate-200">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value);
+                setFlatPage(1);
+                setFloorPage(1);
+              }}
+              className="bg-transparent font-bold text-slate-700 focus:outline-none cursor-pointer"
+            >
+              <option value="FLAT_ASC">
+                {isMarathi ? 'फ्लॅट क्र. (1 → 322)' : 'Flat No (Asc)'}
+              </option>
+              <option value="PENDING_DESC">
+                {isMarathi ? 'Pending: जास्त → कमी' : 'Pending: High → Low'}
+              </option>
+              <option value="PENDING_ASC">
+                {isMarathi ? 'Pending: कमी → जास्त' : 'Pending: Low → High'}
+              </option>
+              <option value="PAID_DESC">
+                {isMarathi ? 'Paid: जास्त → कमी' : 'Paid: High → Low'}
+              </option>
+              <option value="PAID_ASC">
+                {isMarathi ? 'Paid: कमी → जास्त' : 'Paid: Low → High'}
+              </option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -350,94 +404,253 @@ export default function FlatDuesMatrixReport({
         </div>
       </div>
 
-      {/* Desktop Table */}
-      <div className="hidden md:block bg-white rounded-2xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
-            <tr>
-              <th className="px-3.5 py-2.5">{isMarathi ? 'फ्लॅट' : 'Flat'}</th>
-              <th className="px-3.5 py-2.5 text-center">{isMarathi ? 'बिले' : 'Bills'}</th>
-              <th className="px-3.5 py-2.5 text-right">Cash</th>
-              <th className="px-3.5 py-2.5 text-right">Online</th>
-              <th className="px-3.5 py-2.5 text-right">Paid Total</th>
-              <th className="px-3.5 py-2.5 text-right">Requested</th>
-              <th className="px-3.5 py-2.5 text-right">Pending</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {flatRows.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="p-6 text-center text-slate-400">
-                  {isMarathi ? 'कोणताही फ्लॅट डेटा नाही.' : 'No flat dues records found.'}
-                </td>
-              </tr>
-            ) : (
-              flatRows.map((r) => (
-                <tr key={r.flatNo} className="hover:bg-slate-50/70">
-                  <td className="px-3.5 py-2.5 font-black text-slate-900">
-                    {isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-center text-slate-600 tabular-nums">
-                    {fmtNum(r.billCount)}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
-                    {fmtAmt(r.paidCash)}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums">
-                    {fmtAmt(r.paidOnline)}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right text-emerald-700 font-bold tabular-nums">
-                    {fmtAmt(r.paidTotal)}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right text-amber-700 font-semibold tabular-nums">
-                    {fmtAmt(r.requestedTotal)}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right text-rose-700 font-black tabular-nums">
-                    {fmtAmt(r.pendingTotal)}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-          {flatRows.length > 0 && (
-            <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900 tabular-nums">
-              <tr>
-                <td className="px-3.5 py-2.5">
-                  {isMarathi ? `एकूण (${fmtNum(flatRows.length)})` : `TOTAL (${flatRows.length})`}
-                </td>
-                <td className="px-3.5 py-2.5 text-center">{fmtNum(totals.billCount)}</td>
-                <td className="px-3.5 py-2.5 text-right">{fmtAmt(totals.paidCash)}</td>
-                <td className="px-3.5 py-2.5 text-right">{fmtAmt(totals.paidOnline)}</td>
-                <td className="px-3.5 py-2.5 text-right text-emerald-800">{fmtAmt(totals.paidTotal)}</td>
-                <td className="px-3.5 py-2.5 text-right text-amber-800">{fmtAmt(totals.requestedTotal)}</td>
-                <td className="px-3.5 py-2.5 text-right text-rose-800">{fmtAmt(totals.pendingTotal)}</td>
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      </div>
+      {/* Floor Quick Pills when in FLOOR mode */}
+      {viewMode === 'FLOOR' && floorPages.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {floorPages.map((fg, idx) => {
+            const pageNum = idx + 1;
+            const active = pageNum === safeFloorPage;
+            return (
+              <button
+                key={fg.key}
+                type="button"
+                onClick={() => setFloorPage(pageNum)}
+                className={`px-3 py-1.5 rounded-xl border font-extrabold whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {isMarathi ? fg.mr : fg.en} ({fmtNum(fg.rows.length)})
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Mobile Cards */}
-      <div className="md:hidden space-y-2">
-        {flatRows.map((r) => (
-          <div key={r.flatNo} className="bg-white rounded-2xl border border-slate-200 p-3 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="font-black text-slate-900">
-                {isMarathi ? `फ्लॅट ${fmtNum(r.flatNo)}` : `Flat ${r.flatNo}`}
+      {/* Content */}
+      {viewMode === 'FLOOR' ? (
+        activeFloorGroup ? (
+          <div className="space-y-2">
+            <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+              <span className="font-extrabold text-indigo-950">
+                {isMarathi ? activeFloorGroup.mr : activeFloorGroup.en}
               </span>
-              <span className="font-black text-rose-700 tabular-nums">
-                Pending: {fmtAmt(r.pendingTotal)}
+              <span className="text-[11px] font-bold text-indigo-900">
+                Paid: {fmtAmt(activeFloorGroup.totals.paidTotal)} • Pending:{' '}
+                {fmtAmt(activeFloorGroup.totals.pendingTotal)}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-700 tabular-nums">
-              <div>Paid: <strong>{fmtAmt(r.paidTotal)}</strong></div>
-              <div>Requested: <strong>{fmtAmt(r.requestedTotal)}</strong></div>
-              <div>Cash: <strong>{fmtAmt(r.paidCash)}</strong></div>
-              <div>Online: <strong>{fmtAmt(r.paidOnline)}</strong></div>
+            {renderRowsTable(
+              activeFloorGroup.rows,
+              activeFloorGroup.totals,
+              isMarathi ? 'मजला एकूण' : 'FLOOR TOTAL'
+            )}
+          </div>
+        ) : (
+          renderRowsTable([], null, 'TOTAL')
+        )
+      ) : (
+        renderRowsTable(paginatedFlatRows, totals, isMarathi ? 'एकूण' : 'TOTAL')
+      )}
+
+      {/* Pagination */}
+      {viewMode === 'FLOOR' ? (
+        floorPages.length > 1 && (
+          <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between tabular-nums">
+            <span className="text-[11px] font-bold text-slate-600">
+              {isMarathi
+                ? `मजला पान ${fmtNum(safeFloorPage)} / ${fmtNum(totalFloorPages)} (${fmtNum(
+                    activeFloorGroup?.rows.length || 0
+                  )} फ्लॅट्स)`
+                : `Floor Page ${safeFloorPage} of ${totalFloorPages} (${
+                    activeFloorGroup?.rows.length || 0
+                  } flats)`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeFloorPage <= 1}
+                onClick={() => setFloorPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={safeFloorPage >= totalFloorPages}
+                onClick={() => setFloorPage((p) => Math.min(totalFloorPages, p + 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-        ))}
-      </div>
+        )
+      ) : (
+        flatRows.length > FLAT_DUES_PAGE_SIZE && (
+          <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between tabular-nums">
+            <span className="text-[11px] font-bold text-slate-600">
+              {isMarathi
+                ? `पान ${fmtNum(safeFlatPage)} / ${fmtNum(totalFlatPages)} (${fmtNum(flatRows.length)} फ्लॅट्स)`
+                : `Page ${safeFlatPage} of ${totalFlatPages} (${flatRows.length} flats)`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeFlatPage <= 1}
+                onClick={() => setFlatPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={safeFlatPage >= totalFlatPages}
+                onClick={() => setFlatPage((p) => Math.min(totalFlatPages, p + 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Flat Dues Inspector Modal (Bank Reco style) */}
+      {inspectedFlat && (
+        <div
+          onMouseDown={() => setInspectedFlat(null)}
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-3"
+        >
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[86vh] rounded-t-3xl sm:rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  {isMarathi
+                    ? `फ्लॅट ${fmtNum(inspectedFlat.flatNo)} — थकबाकी व तपशील`
+                    : `Flat ${inspectedFlat.flatNo} — Dues & Breakdown`}
+                </h3>
+                <p className="text-[11px] text-slate-300 tabular-nums">
+                  Paid: {fmtAmt(inspectedFlat.paidTotal)} • Pending:{' '}
+                  {fmtAmt(inspectedFlat.pendingTotal)} • Requested:{' '}
+                  {fmtAmt(inspectedFlat.requestedTotal)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedFlat(null)}
+                className="p-1 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('PENDING')}
+                  className={`px-2.5 py-1 rounded-xl font-extrabold cursor-pointer ${
+                    inspectorTab === 'PENDING'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {isMarathi ? 'थकीत / Pending' : 'Pending / Req'} (
+                  {fmtNum(
+                    inspectedFlat.items.filter(
+                      (it) => it.status === 'Pending' || it.status === 'Requested'
+                    ).length
+                  )}
+                  )
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('ALL')}
+                  className={`px-2.5 py-1 rounded-xl font-extrabold cursor-pointer ${
+                    inspectorTab === 'ALL'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {isMarathi ? 'सर्व नोंदी' : 'All Bills'} ({fmtNum(inspectedFlat.items.length)})
+                </button>
+              </div>
+
+              {inspectedFlat.pendingYears?.length > 0 && (
+                <div className="text-[11px] font-bold text-rose-700">
+                  {isMarathi ? 'Pending वर्षे:' : 'Pending Years:'}{' '}
+                  {inspectedFlat.pendingYears.map((y) => fmtNum(y)).join(', ')}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-y-auto p-3">
+              {inspectorList.length === 0 ? (
+                <div className="p-6 text-center text-slate-400">
+                  {isMarathi ? 'या टॅबमध्ये नोंदी नाहीत.' : 'No items in this tab.'}
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-[11px] tabular-nums">
+                  <thead className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-2">Year / Pay</th>
+                      <th className="py-2 px-2">Category</th>
+                      <th className="py-2 px-2">Date</th>
+                      <th className="py-2 px-2">Status</th>
+                      <th className="py-2 px-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {inspectorList.map((it, idx) => (
+                      <tr key={it.id || `${it.category}-${idx}`}>
+                        <td className="py-1.5 px-2 whitespace-nowrap font-bold text-slate-800">
+                          {fmtNum(it.year)} / {fmtNum(it.paymentYear)}
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <div className="font-bold text-slate-900">{it.category}</div>
+                          {(it.description || it.note) && (
+                            <div className="text-[10px] text-slate-500 truncate max-w-[260px]">
+                              {it.description || it.note}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 whitespace-nowrap text-slate-500">
+                          {it.date ? formatShortDate(it.date) : '-'}
+                        </td>
+                        <td className="py-1.5 px-2 whitespace-nowrap">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                              it.status === 'Pending'
+                                ? 'bg-rose-100 text-rose-800'
+                                : it.status === 'Requested'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {it.status}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-black text-slate-900">
+                          {fmtAmt(it.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

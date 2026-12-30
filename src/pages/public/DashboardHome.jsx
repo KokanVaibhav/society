@@ -23,8 +23,10 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePermission } from '../../hooks/usePermission';
 import { useSocietyDirectory } from '../../hooks/useSocietyDirectory';
+import { fetchAllSocietyAccounts } from '../../utils/accountsHelpers';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { buildPollResults, isPollClosed, normalizePollAudience } from '../../utils/pollHelpers';
+import { buildCustodyDataset, normalizeKey } from '../../utils/reports/custodyHelpers';
 import { showError, showSuccess, showWarning } from '../../utils/alert';
 import TenantSelfSubmitCard from '../../components/rent/TenantSelfSubmitCard';
 import BloodDirectoryModal from '../../components/dashboard/BloodDirectoryModal';
@@ -72,6 +74,8 @@ export default function DashboardHome() {
   const [loadingPending, setLoadingPending] = useState(false);
   const [userLeases, setUserLeases] = useState([]);
 
+  const [myCashInHand, setMyCashInHand] = useState(null);
+
   const [activePoll, setActivePoll] = useState(null);
   const [pollOptions, setPollOptions] = useState([]);
   const [pollVotes, setPollVotes] = useState([]);
@@ -85,9 +89,13 @@ export default function DashboardHome() {
   const flatBadge = activeFlat ? (isMarathi ? toMarathiDigits(activeFlat) : activeFlat) : '-';
   const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : String(val));
 
+  const roleUpper = String(activeRole || '').toUpperCase();
   const isCommitteeMember =
-    String(activeRole || '').toUpperCase() === 'SUPERADMIN' ||
+    roleUpper === 'SUPERADMIN' ||
     String(profile?.member_type || '').toLowerCase() === 'committee';
+
+  const canSeeCashInHand =
+    roleUpper === 'SUPERADMIN' || canView('accounts') || canView('cashbook');
 
   useEffect(() => {
     let active = true;
@@ -276,6 +284,88 @@ export default function DashboardHome() {
     };
   }, [activeFlat, flats]);
 
+  useEffect(() => {
+    if (!canSeeCashInHand || !user?.id) {
+      console.log('[DASHBOARD CASH DEBUG] skipped:', {
+        canSeeCashInHand,
+        roleUpper,
+        userId: user?.id || null,
+      });
+      setMyCashInHand(null);
+      return;
+    }
+
+    let active = true;
+    const currentYr = String(new Date().getFullYear());
+
+    (async () => {
+      const [{ data: accRows, error: accErr }, { data: balRows }, { data: profRows }] =
+        await Promise.all([
+          fetchAllSocietyAccounts(),
+          supabase.from('opening_balances').select('*').order('fiscal_year', { ascending: false }),
+          supabase.from('user_profiles').select('id, email, full_name'),
+        ]);
+
+      if (!active) return;
+
+      if (accErr || !Array.isArray(accRows)) {
+        console.log('[DASHBOARD CASH DEBUG] accounts error:', accErr);
+        setMyCashInHand(null);
+        return;
+      }
+
+      const profilesByEmail = {};
+      const profilesById = {};
+      (profRows || []).forEach((p) => {
+        const name = String(p.full_name || '').trim();
+        if (p.email && name) profilesByEmail[normalizeKey(p.email)] = name;
+        if (p.id && name) profilesById[String(p.id)] = name;
+      });
+
+      const { custodyRows } = buildCustodyDataset({
+        records: accRows,
+        openingRows: Array.isArray(balRows) ? balRows : [],
+        yearFilter: 'ALL',
+        paymentYearFilter: currentYr,
+        statusFilter: 'ALL',
+        profilesByEmail,
+        profilesById,
+      });
+
+      const emailKey = normalizeKey(user?.email || profile?.email);
+      const idKey = normalizeKey(user?.id);
+      const nameKey = normalizeKey(profile?.full_name);
+
+      const matched = custodyRows.find((r) => {
+        const k = normalizeKey(r.userKey);
+        const u = normalizeKey(r.user);
+        if (idKey && k === idKey) return true;
+        if (emailKey && k === emailKey) return true;
+        if (nameKey && (u === nameKey || k === nameKey)) return true;
+        return false;
+      });
+
+      console.log('[DASHBOARD CASH DEBUG]', {
+        currentYr,
+        totalAccRows: accRows.length,
+        keys: { emailKey, idKey, nameKey },
+        custodySummary: custodyRows.map((r) => ({
+          userKey: r.userKey,
+          user: r.user,
+          cashInHand: r.cashInHand,
+        })),
+        matched,
+      });
+
+      const amount = Number(matched?.cashInHand || 0);
+      setMyCashInHand(amount !== 0 ? amount : null);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [canSeeCashInHand, roleUpper, user?.id, user?.email, profile?.email, profile?.full_name]);
+
   const myPollVote = useMemo(() => {
     if (!activePoll) return null;
     const isCommittee = normalizePollAudience(activePoll.audience) === 'COMMITTEE';
@@ -340,9 +430,7 @@ export default function DashboardHome() {
   };
 
   const isAdminUser =
-    ['SUPERADMIN', 'ADMIN', 'TREASURER', 'COMMITTEE'].includes(
-      String(activeRole || '').toUpperCase()
-    ) ||
+    ['SUPERADMIN', 'ADMIN', 'TREASURER', 'COMMITTEE'].includes(roleUpper) ||
     canView('accounts') ||
     canView('pending_dues') ||
     canView('rent_noc') ||
@@ -559,6 +647,8 @@ export default function DashboardHome() {
     if (item.to) navigate(item.to);
   };
 
+  const showCashBanner = canSeeCashInHand && myCashInHand !== null;
+
   return (
     <div className="space-y-3 sm:space-y-4">
       <div className="flex items-center justify-between gap-2 bg-white border border-slate-200/90 rounded-2xl px-3.5 py-2.5 shadow-2xs relative">
@@ -621,27 +711,60 @@ export default function DashboardHome() {
         onUpdated={loadMyFlatLeases}
       />
 
-      <motion.button
-        type="button"
-        whileTap={{ scale: 0.99 }}
-        onClick={() => navigate('/my-dues')}
-        className="w-full text-left rounded-2xl sm:rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-violet-700 text-white p-3.5 sm:p-4 shadow-md hover:shadow-lg transition cursor-pointer flex items-center justify-between gap-3"
-      >
-        <div>
-          <div className="text-[11px] font-semibold text-indigo-100">
-            {isMarathi
-              ? 'थकबाकी (क्लिक करून भरा व जुने रेकॉर्ड पहा)'
-              : 'Pending Dues (Tap to pay & view history)'}
+      <div className={`grid gap-2.5 ${showCashBanner ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.99 }}
+          onClick={() => navigate('/my-dues')}
+          className="w-full text-left rounded-2xl sm:rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-violet-700 text-white p-3.5 sm:p-4 shadow-md hover:shadow-lg transition cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div>
+            <div className="text-[11px] font-semibold text-indigo-100">
+              {isMarathi
+                ? 'थकबाकी (क्लिक करून भरा व जुने रेकॉर्ड पहा)'
+                : 'Pending Dues (Tap to pay & view history)'}
+            </div>
+            <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
+              {loadingPending ? '...' : formatINR(pendingAmount, { marathiDigits: isMarathi })}
+            </div>
           </div>
-          <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
-            {loadingPending ? '...' : formatINR(pendingAmount, { marathiDigits: isMarathi })}
+          <div className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold flex items-center gap-1 shrink-0">
+            <span>{isMarathi ? 'पाहा / भरा' : 'View / Pay'}</span>
+            <ChevronRight className="w-4 h-4" />
           </div>
-        </div>
-        <div className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold flex items-center gap-1 shrink-0">
-          <span>{isMarathi ? 'पाहा / भरा' : 'View / Pay'}</span>
-          <ChevronRight className="w-4 h-4" />
-        </div>
-      </motion.button>
+        </motion.button>
+
+        {showCashBanner && (
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.99 }}
+            onClick={() => navigate('/admin/accounts')}
+            className={`w-full text-left rounded-2xl sm:rounded-3xl text-white p-3.5 sm:p-4 shadow-md hover:shadow-lg transition cursor-pointer flex items-center justify-between gap-3 ${
+              myCashInHand < 0
+                ? 'bg-gradient-to-r from-rose-600 via-rose-700 to-amber-700'
+                : 'bg-gradient-to-r from-amber-600 via-amber-700 to-orange-700'
+            }`}
+          >
+            <div>
+              <div className="text-[11px] font-semibold text-amber-100 flex items-center gap-1.5">
+                <Wallet className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isMarathi
+                    ? 'तुमचा रोख ताबा (Cash in Hand — खर्चण्यापूर्वी तपासा)'
+                    : 'Your Cash in Hand (Check before spending)'}
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
+                {formatINR(myCashInHand, { marathiDigits: isMarathi })}
+              </div>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold flex items-center gap-1 shrink-0">
+              <span>{isMarathi ? 'हिशोब' : 'Accounts'}</span>
+              <ChevronRight className="w-4 h-4" />
+            </div>
+          </motion.button>
+        )}
+      </div>
 
       {managementCards.length > 0 && (
         <section className="space-y-2">
