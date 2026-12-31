@@ -1,15 +1,17 @@
 // src/components/cashbook/CashbookSummaryCards.jsx
 import React from 'react';
-import { Landmark, TrendingUp, Layers } from 'lucide-react';
+import { Landmark, TrendingUp, Layers, UserCheck } from 'lucide-react';
 
 export default function CashbookSummaryCards({
   ledger,
   openingConfig,
   investmentSummary,
+  advanceSummary = null,
   isMarathi = false,
   fmtAmt,
   onOpenTransfers,
 }) {
+  // [SECTION: DERIVED TOTALS START]
   const openCash =
     ledger?.effectiveCashOpening ?? openingConfig?.openingCashBalance ?? 0;
   const openBank =
@@ -30,17 +32,26 @@ export default function CashbookSummaryCards({
   const invClosing = Number(investmentSummary?.closing ?? 0) || 0;
   const invCount = Number(investmentSummary?.count ?? 0) || 0;
 
+  const openAdvanceTotal = Number(advanceSummary?.totalBalance ?? 0) || 0;
+  const openAdvanceCash = Number(advanceSummary?.cashBalance ?? 0) || 0;
+  const openAdvanceBank = Number(advanceSummary?.bankBalance ?? 0) || 0;
+
   const grandTotal =
-    Number(investmentSummary?.grandTotal ?? cashClosing + bankClosing + invClosing) || 0;
+    Number(
+      investmentSummary?.grandTotal ??
+        cashClosing + bankClosing + openAdvanceTotal + invClosing
+    ) || 0;
 
   const transferTotal = Number(ledger?.transferTotal ?? 0) || 0;
   const c2b = Number(ledger?.transferCashToBank ?? 0) || 0;
   const b2c = Number(ledger?.transferBankToCash ?? 0) || 0;
   const b2b = Number(ledger?.transferBankToBank ?? 0) || 0;
+  const advOut = Number(ledger?.transferAdvanceOut ?? 0) || 0;
+  // [SECTION: DERIVED TOTALS END]
 
   return (
     <div className="space-y-2">
-      {/* Row 1: Cash + Bank Reconciliation Cards + Transfers */}
+      {/* [SECTION: ROW 1 — OPENING, IN, OUT, CLOSING, TRANSFERS START] */}
       <div className="flex sm:grid sm:grid-cols-2 lg:grid-cols-5 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-0.5 sm:pb-0">
         {/* Opening (Cash + Bank) */}
         <div className="snap-start shrink-0 sm:shrink min-w-[168px] sm:min-w-0 bg-white rounded-xl border border-amber-200 px-2.5 py-1.5 sm:px-3">
@@ -119,12 +130,14 @@ export default function CashbookSummaryCards({
           </div>
           <div className="text-[9px] sm:text-[10px] font-semibold text-sky-700 tabular-nums mt-0.5 truncate">
             C→B:{fmtAmt(c2b)} | B→C:{fmtAmt(b2c)} | B→B:{fmtAmt(b2b)}
+            {advOut > 0 ? ` | ADV:${fmtAmt(advOut)}` : ''}
           </div>
         </button>
       </div>
+      {/* [SECTION: ROW 1 — OPENING, IN, OUT, CLOSING, TRANSFERS END] */}
 
-      {/* Row 2: Separate Investment Cards (Opening & Closing) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {/* [SECTION: ROW 2 — INVESTMENT & OPEN ADVANCE START] */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div className="bg-white rounded-xl border border-purple-200 px-3 py-1.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <Landmark className="w-3.5 h-3.5 text-purple-600 shrink-0" />
@@ -149,9 +162,27 @@ export default function CashbookSummaryCards({
             {fmtAmt(invClosing)}
           </span>
         </div>
-      </div>
 
-      {/* Row 3: Combined Total Breakdown (Cash in Hand + Cash in Bank + Closing Investment = Total) */}
+        <div className="bg-sky-50/70 rounded-xl border border-sky-200 px-3 py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <UserCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold text-sky-900 truncate">
+                {isMarathi ? 'Open Advance (बाकी)' : 'Open Advances'}
+              </div>
+              <div className="text-[9px] text-sky-700 tabular-nums truncate">
+                C:{fmtAmt(openAdvanceCash)} | B:{fmtAmt(openAdvanceBank)}
+              </div>
+            </div>
+          </div>
+          <span className="text-xs sm:text-sm font-black text-sky-950 tabular-nums whitespace-nowrap">
+            {fmtAmt(openAdvanceTotal)}
+          </span>
+        </div>
+      </div>
+      {/* [SECTION: ROW 2 — INVESTMENT & OPEN ADVANCE END] */}
+
+      {/* [SECTION: ROW 3 — COMBINED TOTAL BREAKDOWN START] */}
       <div className="bg-slate-900 text-white rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
           <span className="inline-flex items-center gap-1 font-extrabold text-amber-300">
@@ -166,6 +197,12 @@ export default function CashbookSummaryCards({
             {isMarathi ? 'बँक (Cash in Bank):' : 'Cash in Bank:'}{' '}
             <strong className="text-white">{fmtAmt(bankClosing)}</strong>
           </span>
+          {openAdvanceTotal !== 0 && (
+            <span className="text-slate-200">
+              {isMarathi ? 'Advances:' : 'Advances:'}{' '}
+              <strong className="text-sky-200">{fmtAmt(openAdvanceTotal)}</strong>
+            </span>
+          )}
           <span className="text-slate-200">
             {isMarathi ? 'गुंतवणूक (Closing):' : 'Closing Inv:'}{' '}
             <strong className="text-purple-200">{fmtAmt(invClosing)}</strong>
@@ -175,6 +212,7 @@ export default function CashbookSummaryCards({
           {isMarathi ? 'एकूण:' : 'Total:'} {fmtAmt(grandTotal)}
         </div>
       </div>
+      {/* [SECTION: ROW 3 — COMBINED TOTAL BREAKDOWN END] */}
     </div>
   );
 }

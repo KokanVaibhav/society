@@ -17,13 +17,14 @@ import {
   Wallet,
   MessageSquareWarning,
   PhoneCall,
+  UserCheck,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePermission } from '../../hooks/usePermission';
 import { useSocietyDirectory } from '../../hooks/useSocietyDirectory';
-import { fetchAllSocietyAccounts } from '../../utils/accountsHelpers';
+import { fetchAllSocietyAccounts } from '../../utils/accounts/accountsHelpers';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 import { buildPollResults, isPollClosed, normalizePollAudience } from '../../utils/pollHelpers';
 import { buildCustodyDataset, normalizeKey } from '../../utils/reports/custodyHelpers';
@@ -36,6 +37,7 @@ import DashboardPollCard from '../../components/dashboard/DashboardPollCard';
 import DashboardBirthdayCard from '../../components/dashboard/DashboardBirthdayCard';
 import DashboardUniformCard from '../../components/dashboard/DashboardUniformCard';
 
+// [SECTION: HELPERS START]
 function buildFlatCandidates(rawFlat) {
   const clean = String(rawFlat || '').trim();
   if (!clean) return [];
@@ -58,8 +60,10 @@ function matchesTodayBirthday(dateStr, todayMd) {
   if (parts.length !== 3) return false;
   return `${parts[1]}-${parts[2]}` === todayMd;
 }
+// [SECTION: HELPERS END]
 
 export default function DashboardHome() {
+  // [SECTION: AUTH & STATE START]
   const { user, profile, flats, activeFlat, activeRole } = useAuth();
   const { isMarathi, t } = useLanguage();
   const { canView } = usePermission(activeRole);
@@ -75,6 +79,7 @@ export default function DashboardHome() {
   const [userLeases, setUserLeases] = useState([]);
 
   const [myCashInHand, setMyCashInHand] = useState(null);
+  const [advanceSummary, setAdvanceSummary] = useState(null);
 
   const [activePoll, setActivePoll] = useState(null);
   const [pollOptions, setPollOptions] = useState([]);
@@ -96,7 +101,9 @@ export default function DashboardHome() {
 
   const canSeeCashInHand =
     roleUpper === 'SUPERADMIN' || canView('accounts') || canView('cashbook');
+  // [SECTION: AUTH & STATE END]
 
+  // [SECTION: NOTICES, POLLS, BIRTHDAYS & LEASES START]
   useEffect(() => {
     let active = true;
     (async () => {
@@ -283,15 +290,13 @@ export default function DashboardHome() {
       active = false;
     };
   }, [activeFlat, flats]);
+  // [SECTION: NOTICES, POLLS, BIRTHDAYS & LEASES END]
 
+  // [SECTION: CASH IN HAND & OPEN ADVANCE SUMMARY START]
   useEffect(() => {
-    if (!canSeeCashInHand || !user?.id) {
-      console.log('[DASHBOARD CASH DEBUG] skipped:', {
-        canSeeCashInHand,
-        roleUpper,
-        userId: user?.id || null,
-      });
+    if (!user?.id) {
       setMyCashInHand(null);
+      setAdvanceSummary(null);
       return;
     }
 
@@ -309,8 +314,8 @@ export default function DashboardHome() {
       if (!active) return;
 
       if (accErr || !Array.isArray(accRows)) {
-        console.log('[DASHBOARD CASH DEBUG] accounts error:', accErr);
         setMyCashInHand(null);
+        setAdvanceSummary(null);
         return;
       }
 
@@ -321,6 +326,49 @@ export default function DashboardHome() {
         if (p.email && name) profilesByEmail[normalizeKey(p.email)] = name;
         if (p.id && name) profilesById[String(p.id)] = name;
       });
+
+      // Open Advance: सर्व वर्षांतील शिल्लक मोजण्यासाठी paymentYearFilter = 'ALL'
+      const { advanceLedger } = buildCustodyDataset({
+        records: accRows,
+        openingRows: Array.isArray(balRows) ? balRows : [],
+        yearFilter: 'ALL',
+        paymentYearFilter: 'ALL',
+        statusFilter: 'ALL',
+        profilesByEmail,
+        profilesById,
+      });
+
+      const uidStr = String(user.id);
+      const myHolder = (advanceLedger?.holders || []).find(
+        (h) => String(h.userId) === uidStr
+      );
+
+      if (canSeeCashInHand) {
+        const totalOpen = Number(advanceLedger?.totals?.totalBalance || 0);
+        const cashOpen = Number(advanceLedger?.totals?.cashBalance || 0);
+        const bankOpen = Number(advanceLedger?.totals?.bankBalance || 0);
+        setAdvanceSummary(
+          totalOpen !== 0 || cashOpen !== 0 || bankOpen !== 0
+            ? { mode: 'admin', totalBalance: totalOpen, cashBalance: cashOpen, bankBalance: bankOpen }
+            : null
+        );
+      } else if (myHolder) {
+        const totalOpen = Number(myHolder.totalBalance || 0);
+        const cashOpen = Number(myHolder.cash?.balance || 0);
+        const bankOpen = Number(myHolder.bank?.balance || 0);
+        setAdvanceSummary(
+          totalOpen !== 0 || cashOpen !== 0 || bankOpen !== 0
+            ? { mode: 'member', totalBalance: totalOpen, cashBalance: cashOpen, bankBalance: bankOpen }
+            : null
+        );
+      } else {
+        setAdvanceSummary(null);
+      }
+
+      if (!canSeeCashInHand) {
+        setMyCashInHand(null);
+        return;
+      }
 
       const { custodyRows } = buildCustodyDataset({
         records: accRows,
@@ -345,18 +393,6 @@ export default function DashboardHome() {
         return false;
       });
 
-      console.log('[DASHBOARD CASH DEBUG]', {
-        currentYr,
-        totalAccRows: accRows.length,
-        keys: { emailKey, idKey, nameKey },
-        custodySummary: custodyRows.map((r) => ({
-          userKey: r.userKey,
-          user: r.user,
-          cashInHand: r.cashInHand,
-        })),
-        matched,
-      });
-
       const amount = Number(matched?.cashInHand || 0);
       setMyCashInHand(amount !== 0 ? amount : null);
     })();
@@ -364,8 +400,10 @@ export default function DashboardHome() {
     return () => {
       active = false;
     };
-  }, [canSeeCashInHand, roleUpper, user?.id, user?.email, profile?.email, profile?.full_name]);
+  }, [canSeeCashInHand, user?.id, user?.email, profile?.email, profile?.full_name]);
+  // [SECTION: CASH IN HAND & OPEN ADVANCE SUMMARY END]
 
+  // [SECTION: POLL & CARDS START]
   const myPollVote = useMemo(() => {
     if (!activePoll) return null;
     const isCommittee = normalizePollAudience(activePoll.audience) === 'COMMITTEE';
@@ -648,6 +686,14 @@ export default function DashboardHome() {
   };
 
   const showCashBanner = canSeeCashInHand && myCashInHand !== null;
+  const showAdvanceBanner = advanceSummary !== null;
+  const summaryGridCols =
+    showCashBanner && showAdvanceBanner
+      ? 'grid-cols-1 md:grid-cols-3'
+      : showCashBanner || showAdvanceBanner
+      ? 'grid-cols-1 md:grid-cols-2'
+      : 'grid-cols-1';
+  // [SECTION: POLL & CARDS END]
 
   return (
     <div className="space-y-3 sm:space-y-4">
@@ -711,7 +757,8 @@ export default function DashboardHome() {
         onUpdated={loadMyFlatLeases}
       />
 
-      <div className={`grid gap-2.5 ${showCashBanner ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
+      {/* [SECTION: SUMMARY CARDS START] */}
+      <div className={`grid gap-2.5 ${summaryGridCols}`}>
         <motion.button
           type="button"
           whileTap={{ scale: 0.99 }}
@@ -750,8 +797,8 @@ export default function DashboardHome() {
                 <Wallet className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {isMarathi
-                    ? 'तुमचा रोख ताबा (Cash in Hand — खर्चण्यापूर्वी तपासा)'
-                    : 'Your Cash in Hand (Check before spending)'}
+                    ? 'तुमचा रोख ताबा (Cash in Hand)'
+                    : 'Your Cash in Hand'}
                 </span>
               </div>
               <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
@@ -764,7 +811,44 @@ export default function DashboardHome() {
             </div>
           </motion.button>
         )}
+
+        {showAdvanceBanner && (
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.99 }}
+            // DashboardHome_2.jsx — Advance card onClick
+            onClick={() => navigate('/admin/accounts?tab=advances', { state: { tab: 'advances' } })}
+            className="w-full text-left rounded-2xl sm:rounded-3xl bg-gradient-to-r from-sky-600 via-sky-700 to-indigo-700 text-white p-3.5 sm:p-4 shadow-md hover:shadow-lg transition cursor-pointer flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-sky-100 flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {advanceSummary.mode === 'admin'
+                    ? isMarathi
+                      ? 'एकूण Open Advance (Cash + Bank)'
+                      : 'Total Open Advance (Cash + Bank)'
+                    : isMarathi
+                    ? 'तुमचा Open Advance'
+                    : 'Your Open Advance'}
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums mt-0.5">
+                {formatINR(advanceSummary.totalBalance, { marathiDigits: isMarathi })}
+              </div>
+              <div className="text-[10px] text-sky-100/90 tabular-nums mt-0.5">
+                Cash: {formatINR(advanceSummary.cashBalance, { marathiDigits: isMarathi })} • Bank:{' '}
+                {formatINR(advanceSummary.bankBalance, { marathiDigits: isMarathi })}
+              </div>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold flex items-center gap-1 shrink-0">
+              <span>{isMarathi ? 'अ‍ॅडव्हान्स' : 'Advances'}</span>
+              <ChevronRight className="w-4 h-4" />
+            </div>
+          </motion.button>
+        )}
       </div>
+      {/* [SECTION: SUMMARY CARDS END] */}
 
       {managementCards.length > 0 && (
         <section className="space-y-2">

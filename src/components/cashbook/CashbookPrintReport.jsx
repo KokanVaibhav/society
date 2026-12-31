@@ -9,15 +9,22 @@ import {
   isCashToBankMode,
   isInvestmentToBankMode,
   isOnlineMode,
-} from '../../utils/accountsHelpers';
+} from '../../utils/accounts/accountsHelpers';
 
+// [SECTION: CONSTANTS & MODE CLASSIFICATION START]
 const BORDER_DARK = '1.5px solid #1f2937';
 const BORDER_LIGHT = '1px solid #cbd5e1';
 const ROW_HEIGHT = '30px';
 
-function classifyRowMode(modeVal) {
+function classifyRowMode(rowOrMode) {
+  const isObj = rowOrMode && typeof rowOrMode === 'object';
+  const modeVal = isObj ? rowOrMode.mode : rowOrMode;
+  const fromAcc = isObj ? String(rowOrMode.from_account || '').trim().toUpperCase() : '';
+  const toAcc = isObj ? String(rowOrMode.to_account || '').trim().toUpperCase() : '';
+  const cat = isObj ? String(rowOrMode.category || '').trim().toLowerCase() : '';
   const m = String(modeVal ?? '').trim().toLowerCase();
-  if (m === 'cash bl' || m === 'cash_bl') {
+
+  if (m === 'cash bl' || m === 'cash_bl' || m === 'backlog') {
     return {
       key: 'cash_bl',
       label: 'Cash BL',
@@ -26,7 +33,25 @@ function classifyRowMode(modeVal) {
       border: '#ffc107',
     };
   }
-  if (isBankToInvestmentMode(m)) {
+  if (toAcc === 'MEMBER_ADVANCE' || (cat.includes('advance') && !cat.includes('return'))) {
+    return {
+      key: 'adv_issue',
+      label: 'ADV→M',
+      bg: '#e0e7ff',
+      color: '#3730a3',
+      border: '#6366f1',
+    };
+  }
+  if (fromAcc === 'MEMBER_ADVANCE' || cat.includes('return')) {
+    return {
+      key: 'adv_return',
+      label: 'M→RET',
+      bg: '#d1fae5',
+      color: '#065f46',
+      border: '#10b981',
+    };
+  }
+  if (isBankToInvestmentMode(m) || toAcc === 'INVESTMENT_FD') {
     return {
       key: 'transfer_b2i',
       label: 'B→I',
@@ -35,7 +60,7 @@ function classifyRowMode(modeVal) {
       border: '#7c3aed',
     };
   }
-  if (isInvestmentToBankMode(m)) {
+  if (isInvestmentToBankMode(m) || fromAcc === 'INVESTMENT_FD') {
     return {
       key: 'transfer_i2b',
       label: 'I→B',
@@ -97,7 +122,7 @@ function sumGroupModes(rows = []) {
 
   rows.forEach((d) => {
     const amt = Number(String(d.amount ?? 0).replace(/,/g, '')) || 0;
-    const info = classifyRowMode(d.mode);
+    const info = classifyRowMode(d);
     if (info.key === 'cash') cash += amt;
     else if (info.key === 'cash_bl') cashBl += amt;
     else if (info.key === 'online' || info.key === 'other') online += amt;
@@ -105,6 +130,7 @@ function sumGroupModes(rows = []) {
 
   return { cash, cashBl, online, total: cash + cashBl + online };
 }
+// [SECTION: CONSTANTS & MODE CLASSIFICATION END]
 
 export default function CashbookPrintReport({
   id = 'cashbook-print-sheet',
@@ -112,6 +138,7 @@ export default function CashbookPrintReport({
   eventLabel,
   ledger,
   investmentSummary,
+  advanceSummary = null,
   includeDetails = true,
   isMarathi,
 }) {
@@ -122,6 +149,13 @@ export default function CashbookPrintReport({
     return useMarathiLabels ? toMarathiDigits(str) : str;
   };
 
+  const fmtSignedAmt = (n) => {
+    const num = Number(n) || 0;
+    const absStr = Math.abs(num).toLocaleString('en-IN');
+    const formatted = useMarathiLabels ? toMarathiDigits(absStr) : absStr;
+    return num < 0 ? `-${formatted}` : `+${formatted}`;
+  };
+
   const fmtPlain = (v) => {
     const clean = String(v ?? '').replace(/,/g, '');
     return useMarathiLabels ? toMarathiDigits(clean) : clean;
@@ -129,6 +163,7 @@ export default function CashbookPrintReport({
 
   const catLabel = (cat) => formatCategoryLabel(cat, { marathi: useMarathiLabels });
 
+  // [SECTION: DERIVED REPORT TOTALS START]
   const allInStats = sumGroupModes(ledger.receipts);
   const allOutStats = sumGroupModes(ledger.payments);
 
@@ -136,6 +171,7 @@ export default function CashbookPrintReport({
     ledger.effectiveCashOpening !== undefined || ledger.effectiveOnlineOpening !== undefined;
   const openCash = Number(ledger.effectiveCashOpening ?? 0) || 0;
   const openBank = Number(ledger.effectiveOnlineOpening ?? 0) || 0;
+  const effectiveOpening = Number(ledger.effectiveOpening ?? openCash + openBank) || 0;
 
   const cashTransferDelta = Number(ledger.cashTransferDelta ?? 0) || 0;
   const onlineTransferDelta = Number(ledger.onlineTransferDelta ?? 0) || 0;
@@ -144,7 +180,6 @@ export default function CashbookPrintReport({
     ledger.cashClosingBalance !== undefined
       ? Number(ledger.cashClosingBalance) || 0
       : openCash + allInStats.cash - allOutStats.cash + cashTransferDelta;
-  const cashBlBal = allInStats.cashBl - allOutStats.cashBl;
   const bankBal =
     ledger.onlineClosingBalance !== undefined
       ? Number(ledger.onlineClosingBalance) || 0
@@ -154,27 +189,41 @@ export default function CashbookPrintReport({
     Number(investmentSummary?.opening ?? ledger.openingInvestmentBalance ?? 0) || 0;
   const invClosing = Number(investmentSummary?.closing ?? 0) || 0;
   const invCount = Number(investmentSummary?.count ?? 0) || 0;
+
+  const openAdvanceTotal = Number(advanceSummary?.totalBalance ?? 0) || 0;
   const grandTotal =
-    Number(investmentSummary?.grandTotal ?? cashBal + bankBal + invClosing) || 0;
+    Number(
+      investmentSummary?.grandTotal ??
+        cashBal + bankBal + openAdvanceTotal + invClosing
+    ) || 0;
 
   const transferRows = Array.isArray(ledger.transfers) ? ledger.transfers : [];
   const transferTotal = Number(ledger.transferTotal ?? 0) || 0;
-  const c2bTotal = Number(ledger.transferCashToBank ?? 0) || 0;
-  const b2cTotal = Number(ledger.transferBankToCash ?? 0) || 0;
-  const b2bTotal = Number(ledger.transferBankToBank ?? 0) || 0;
 
   let b2iTotal = 0;
   let i2bTotal = 0;
+
   transferRows.forEach((r) => {
     const amt = Number(String(r?.amount ?? 0).replace(/,/g, '')) || 0;
     const toAcc = String(r?.to_account || '').trim().toUpperCase();
     const fromAcc = String(r?.from_account || '').trim().toUpperCase();
-    if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') b2iTotal += amt;
-    else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') i2bTotal += amt;
+    if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') {
+      b2iTotal += amt;
+    } else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') {
+      i2bTotal += amt;
+    }
   });
 
+  const totalIn = Number(ledger.totalIn) || 0;
+  const totalOut = Number(ledger.totalOut) || 0;
+  const totalAvailableIncome = Math.round((effectiveOpening + totalIn) * 100) / 100;
+  const balanceThisYear = Math.round((totalAvailableIncome - totalOut) * 100) / 100;
+  const diffForFdCheck = Math.round((balanceThisYear - cashBal - bankBal) * 100) / 100;
+  const calculatedInvClosing = Math.round((invOpening + b2iTotal - i2bTotal) * 100) / 100;
+  const netFdAdded = Math.round((b2iTotal - i2bTotal) * 100) / 100;
+
   const formatModeLine = (st) =>
-    `रोख: ${fmtAmt(st.cash)} | Cash BL: ${fmtAmt(st.cashBl)} | बँक/ऑनलाइन: ${fmtAmt(st.online)}`;
+    `रोख: ${fmtAmt(st.cash)} | बँक/ऑनलाइन: ${fmtAmt(st.online)}`;
 
   const maxSummaryRows = Math.max(
     ledger.incomeGroups.length,
@@ -182,11 +231,8 @@ export default function CashbookPrintReport({
     1
   );
 
-  const totalIn = Number(ledger.totalIn) || 0;
-  const totalOut = Number(ledger.totalOut) || 0;
-  const netDiff = totalIn - totalOut;
-
   const orderedDetailGroups = [...ledger.incomeGroups, ...ledger.expenseGroups];
+  // [SECTION: DERIVED REPORT TOTALS END]
 
   return (
     <div
@@ -252,12 +298,12 @@ export default function CashbookPrintReport({
                   color: '#4b5563',
                 }}
               >
-                (रोख: {fmtAmt(openCash)} • बँक: {fmtAmt(openBank)})
+                (रोख: {fmtAmt(openCash)} • बँक: {fmtAmt(openBank)} • Inv: {fmtAmt(invOpening)})
               </span>
             )}
           </div>
           <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-            रु. {fmtAmt(ledger.effectiveOpening || 0)}
+            रु. {fmtAmt(effectiveOpening)}
           </span>
         </div>
 
@@ -491,285 +537,145 @@ export default function CashbookPrintReport({
           </tbody>
         </table>
 
-        {/* Cash / Cash BL / Bank Breakdown (with Transfer Delta) */}
+        {/* Single-line Notes for Cash BL & Transfers */}
+        <div
+          style={{
+            marginTop: '8px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            gap: '8px',
+            fontSize: '10px',
+            color: '#4b5563',
+            fontWeight: 600,
+          }}
+        >
+          <span>* बॅकलॉग (Cash BL) जमा (Income) बाजूला घेतला आहे.</span>
+          {transferRows.length > 0 && (
+            <span style={{ color: '#0369a1', fontWeight: 700 }}>
+              * ट्रान्सफर / कॉन्ट्रा: {fmtPlain(transferRows.length)} नोंदी (रु. {fmtAmt(transferTotal)}) जमा-खर्चात नाहीत.
+            </span>
+          )}
+        </div>
+
+        {/* Reconciliation Summary Table (Cash & Bank shown once with In / Out / T) */}
         <table
           style={{
             width: '100%',
             borderCollapse: 'collapse',
             border: BORDER_DARK,
-            marginTop: '12px',
-            fontSize: '11px',
-          }}
-        >
-          <thead>
-            <tr style={{ backgroundColor: '#f1f5f9', color: '#111827', fontWeight: 700 }}>
-              <th style={{ textAlign: 'left', padding: '6px 8px', border: BORDER_DARK }}>
-                माध्यम / विभाग
-              </th>
-              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '95px' }}>
-                जमा (In)
-              </th>
-              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '95px' }}>
-                खर्च (Out)
-              </th>
-              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '105px' }}>
-                ट्रान्सफर (±)
-              </th>
-              <th style={{ textAlign: 'right', padding: '6px 8px', border: BORDER_DARK, width: '115px' }}>
-                अंतिम शिल्लक
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td style={{ padding: '6px 8px', border: BORDER_LIGHT, fontWeight: 700 }}>
-                रोख (Cash in Hand)
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#198754',
-                }}
-              >
-                {fmtAmt(allInStats.cash)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#dc3545',
-                }}
-              >
-                {fmtAmt(allOutStats.cash)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#0369a1',
-                }}
-              >
-                {cashTransferDelta >= 0 ? `+${fmtAmt(cashTransferDelta)}` : fmtAmt(cashTransferDelta)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                {fmtAmt(cashBal)}
-              </td>
-            </tr>
-            <tr style={{ backgroundColor: '#fff9db' }}>
-              <td style={{ padding: '6px 8px', border: BORDER_LIGHT, fontWeight: 700 }}>
-                बॅकलॉग (Cash BL){' '}
-                <span style={{ fontSize: '9.5px', fontWeight: 400, color: '#4b5563' }}>
-                  (सेक्रेटरी तपासणीसाठी वेगळे)
-                </span>
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#198754',
-                }}
-              >
-                {fmtAmt(allInStats.cashBl)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#dc3545',
-                }}
-              >
-                {fmtAmt(allOutStats.cashBl)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#64748b',
-                }}
-              >
-                —
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                {fmtAmt(cashBlBal)}
-              </td>
-            </tr>
-            <tr>
-              <td style={{ padding: '6px 8px', border: BORDER_LIGHT, fontWeight: 700 }}>
-                बँक / ऑनलाइन (Cash in Bank)
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#198754',
-                }}
-              >
-                {fmtAmt(allInStats.online)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#dc3545',
-                }}
-              >
-                {fmtAmt(allOutStats.online)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: '#0369a1',
-                }}
-              >
-                {onlineTransferDelta >= 0 ? `+${fmtAmt(onlineTransferDelta)}` : fmtAmt(onlineTransferDelta)}
-              </td>
-              <td
-                style={{
-                  padding: '6px 8px',
-                  border: BORDER_LIGHT,
-                  textAlign: 'right',
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                {fmtAmt(bankBal)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Transfers / Contra Summary Box */}
-        {transferRows.length > 0 && (
-          <div
-            style={{
-              marginTop: '10px',
-              backgroundColor: '#f0f9ff',
-              border: '1px solid #7dd3fc',
-              padding: '7px 10px',
-              fontSize: '10.5px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '10px',
-              fontWeight: 700,
-              color: '#0c4a6e',
-            }}
-          >
-            <div>
-              ट्रान्सफर / कॉन्ट्रा ({fmtPlain(transferRows.length)} नोंदी — जमा/खर्चात मोजलेले नाही):{' '}
-              <span style={{ fontWeight: 600 }}>
-                C→B: {fmtAmt(c2bTotal)} | B→C: {fmtAmt(b2cTotal)} | B→B: {fmtAmt(b2bTotal)} | B→I:{' '}
-                {fmtAmt(b2iTotal)} | I→B: {fmtAmt(i2bTotal)}
-              </span>
-            </div>
-            <div style={{ fontVariantNumeric: 'tabular-nums' }}>रु. {fmtAmt(transferTotal)}</div>
-          </div>
-        )}
-
-        {/* Net Difference, Closing Balance (C+B), Investment & Total Balance */}
-        <table
-          style={{
-            width: '100%',
-            borderCollapse: 'collapse',
-            border: BORDER_DARK,
-            marginTop: '12px',
-            fontSize: '12px',
+            marginTop: '10px',
+            fontSize: '11.5px',
           }}
         >
           <tbody>
-            <tr style={{ backgroundColor: '#ffffff', fontWeight: 700 }}>
-              <td style={{ padding: '7px 10px', border: BORDER_DARK, width: '72%' }}>
-                या वर्षाचा निव्वळ फरक (अ - ब):
+            <tr>
+              <td style={{ padding: '6px 10px', border: BORDER_LIGHT, width: '72%', fontWeight: 700 }}>
+                एकूण जमा (मागील Cash + Bank शिल्लक + या वर्षाची जमा):
+              </td>
+              <td
+                style={{
+                  padding: '6px 10px',
+                  border: BORDER_LIGHT,
+                  textAlign: 'right',
+                  fontWeight: 800,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: '#198754',
+                }}
+              >
+                रु. {fmtAmt(totalAvailableIncome)}
+              </td>
+            </tr>
+            <tr>
+              <td style={{ padding: '6px 10px', border: BORDER_LIGHT, fontWeight: 700 }}>
+                एकूण खर्च (Cash + Bank):
+              </td>
+              <td
+                style={{
+                  padding: '6px 10px',
+                  border: BORDER_LIGHT,
+                  textAlign: 'right',
+                  fontWeight: 800,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: '#dc3545',
+                }}
+              >
+                रु. {fmtAmt(totalOut)}
+              </td>
+            </tr>
+            <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 800 }}>
+              <td style={{ padding: '7px 10px', border: BORDER_DARK }}>
+                शिल्लक (Balance this year = एकूण जमा − एकूण खर्च):
               </td>
               <td
                 style={{
                   padding: '7px 10px',
                   border: BORDER_DARK,
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                रु. {fmtAmt(balanceThisYear)}
+              </td>
+            </tr>
+            <tr>
+              <td style={{ padding: '6px 10px', border: BORDER_LIGHT, fontWeight: 700 }}>
+                <span>रोख शिल्लक (Cash in Hand):</span>
+                <span style={{ marginLeft: '8px', fontSize: '10px', fontWeight: 600, color: '#4b5563' }}>
+                  In {fmtAmt(allInStats.cash)} − Out {fmtAmt(allOutStats.cash)} • T {fmtSignedAmt(cashTransferDelta)}
+                </span>
+              </td>
+              <td
+                style={{
+                  padding: '6px 10px',
+                  border: BORDER_LIGHT,
                   textAlign: 'right',
                   fontWeight: 800,
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <div>रु. {fmtAmt(netDiff)}</div>
-                <div
-                  style={{
-                    fontSize: '9.5px',
-                    fontWeight: 600,
-                    color: '#4b5563',
-                    marginTop: '1px',
-                  }}
-                >
-                  अ: {fmtAmt(totalIn)} − ब: {fmtAmt(totalOut)}
-                </div>
+                रु. {fmtAmt(cashBal)}
               </td>
             </tr>
-            <tr style={{ backgroundColor: '#198754', color: '#ffffff', fontWeight: 900 }}>
-              <td style={{ padding: '8px 10px', border: BORDER_DARK, fontSize: '13px' }}>
-                अंतिम शिल्लक (Closing Cash + Bank):
+            <tr>
+              <td style={{ padding: '6px 10px', border: BORDER_LIGHT, fontWeight: 700 }}>
+                <span>बँक शिल्लक (Cash in Bank):</span>
+                <span style={{ marginLeft: '8px', fontSize: '10px', fontWeight: 600, color: '#4b5563' }}>
+                  In {fmtAmt(allInStats.online)} − Out {fmtAmt(allOutStats.online)} • T {fmtSignedAmt(onlineTransferDelta)}
+                </span>
               </td>
               <td
                 style={{
-                  padding: '8px 10px',
-                  border: BORDER_DARK,
+                  padding: '6px 10px',
+                  border: BORDER_LIGHT,
                   textAlign: 'right',
-                  fontSize: '14.5px',
+                  fontWeight: 800,
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                रु. {fmtAmt(ledger.closingBalance || 0)}
+                रु. {fmtAmt(bankBal)}
               </td>
             </tr>
-            <tr style={{ backgroundColor: '#f5f3ff', color: '#3b0764', fontWeight: 800 }}>
+            <tr style={{ backgroundColor: '#fef3c7', fontWeight: 800 }}>
               <td style={{ padding: '7px 10px', border: BORDER_DARK }}>
-                गुंतवणूक (Investment Closing — Active + In-Process
-                {invCount > 0 ? ` ${fmtPlain(invCount)}` : ''}):
-                <span style={{ marginLeft: '8px', fontSize: '10px', fontWeight: 600, color: '#6b21a8' }}>
-                  (Opening Inv: रु. {fmtAmt(invOpening)})
+                फरक (शिल्लक − Cash in Hand − Cash in Bank):
+              </td>
+              <td
+                style={{
+                  padding: '7px 10px',
+                  border: BORDER_DARK,
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                रु. {fmtAmt(diffForFdCheck)}
+              </td>
+            </tr>
+            <tr style={{ backgroundColor: '#ede9fe', fontWeight: 900, color: '#3b0764' }}>
+              <td style={{ padding: '7px 10px', border: BORDER_DARK }}>
+                निव्वळ नवीन FD / वाढ (B→I − I→B):
+                <span style={{ marginLeft: '8px', fontSize: '10px', fontWeight: 600, color: '#5b21b6' }}>
+                  (B→I: रु. {fmtAmt(b2iTotal)} − I→B: रु. {fmtAmt(i2bTotal)})
                 </span>
               </td>
               <td
@@ -780,12 +686,17 @@ export default function CashbookPrintReport({
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                रु. {fmtAmt(invClosing)}
+                रु. {fmtAmt(netFdAdded)}
               </td>
             </tr>
             <tr style={{ backgroundColor: '#0f172a', color: '#ffffff', fontWeight: 900 }}>
-              <td style={{ padding: '9px 10px', border: BORDER_DARK, fontSize: '13px' }}>
-                एकूण संपत्ती (Cash in Hand + Cash in Bank + Closing Investment):
+              <td style={{ padding: '9px 10px', border: BORDER_DARK, fontSize: '12.5px' }}>
+                एकूण संपत्ती (Cash in Hand + Cash in Bank + Open Advances + Closing Investment):
+                <div style={{ fontSize: '9.5px', fontWeight: 500, color: '#cbd5e1', marginTop: '2px' }}>
+                  Cash: {fmtAmt(cashBal)} | Bank: {fmtAmt(bankBal)} | Adv: {fmtAmt(openAdvanceTotal)} | Inv:{' '}
+                  {fmtAmt(invClosing)} (Opening Inv: {fmtAmt(invOpening)} • Calc: {fmtAmt(calculatedInvClosing)}
+                  {invCount > 0 ? ` • ${fmtPlain(invCount)} active` : ''})
+                </div>
               </td>
               <td
                 style={{
@@ -804,7 +715,7 @@ export default function CashbookPrintReport({
         </table>
 
         {/* Committee Signatures */}
-        <div style={{ marginTop: '28px', padding: '0 4px' }}>
+        <div style={{ marginTop: '26px', padding: '0 4px' }}>
           <div
             style={{
               textAlign: 'center',
@@ -821,7 +732,7 @@ export default function CashbookPrintReport({
               display: 'flex',
               justifyContent: 'space-between',
               gap: '20px',
-              marginTop: '34px',
+              marginTop: '32px',
             }}
           >
             <div
@@ -869,7 +780,7 @@ export default function CashbookPrintReport({
               textAlign: 'center',
               fontSize: '10.5px',
               color: '#6b7280',
-              marginTop: '20px',
+              marginTop: '18px',
               marginBottom: 0,
             }}
           >
@@ -899,7 +810,7 @@ export default function CashbookPrintReport({
                   </td>
                 </tr>
                 {rows.map((d) => {
-                  const mInfo = classifyRowMode(d.mode);
+                  const mInfo = classifyRowMode(d);
                   const entryYr = Number(d.year) || Number(selectedYear);
                   const isArrearsRow = entryYr < Number(selectedYear);
                   const mainLine = d.flat_no
@@ -1103,7 +1014,7 @@ export default function CashbookPrintReport({
             </thead>
             <tbody>
               {transferRows.map((d) => {
-                const mInfo = classifyRowMode(d.mode);
+                const mInfo = classifyRowMode(d);
                 return (
                   <tr key={d.id} style={{ verticalAlign: 'top' }}>
                     <td
@@ -1166,9 +1077,7 @@ export default function CashbookPrintReport({
             <tfoot>
               <tr style={{ backgroundColor: '#e0f2fe', fontWeight: 800, fontSize: '11.5px' }}>
                 <td colSpan={2} style={{ padding: '8px', border: BORDER_DARK, textAlign: 'right' }}>
-                  <div>
-                    एकूण ट्रान्सफर (C→B: {fmtAmt(c2bTotal)} | B→C: {fmtAmt(b2cTotal)} | B→B: {fmtAmt(b2bTotal)} | B→I: {fmtAmt(b2iTotal)} | I→B: {fmtAmt(i2bTotal)}):
-                  </div>
+                  एकूण ट्रान्सफर (B→I: {fmtAmt(b2iTotal)} | I→B: {fmtAmt(i2bTotal)}):
                 </td>
                 <td
                   style={{

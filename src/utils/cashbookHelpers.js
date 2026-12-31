@@ -11,9 +11,10 @@ import {
   isTransferMode,
   normalizeBankCode,
   normalizeKey,
-} from './accountsHelpers';
+} from './accounts/accountsHelpers';
 import { evaluateModuleTimeLock } from './accessControlHelpers';
 
+// [SECTION: CONSTANTS & CLASSIFICATION START]
 export const CASHBOOK_EVENTS = [
   { value: 'ALL', mr: 'सर्व (Annual)', en: 'All (Annual)' },
   { value: 'Puja', mr: 'पुजा महोत्सव', en: 'Puja Utsav' },
@@ -25,7 +26,9 @@ const PUJA_KEYS = ['puja', 'pujechi', 'pujeche', 'पूजा', 'पूजे�
 const HOLI_KEYS = ['holi', 'होळी'];
 const JATRA_KEYS = ['jatra', 'जत्रा', 'जागेवाला'];
 const NON_EVENT_CATEGORIES = ['noc', 'rent', 'lease', 'annual fee', 'maintenance'];
+// [SECTION: CONSTANTS & CLASSIFICATION END]
 
+// [SECTION: PARSERS & MODE CHECKS START]
 function parseJsonArrayIfNeeded(raw) {
   if (Array.isArray(raw)) return raw;
   if (typeof raw === 'string' && raw.trim()) {
@@ -58,11 +61,25 @@ export function isUpiOrOnlineCashbookMode(mode) {
   return !isCashMode(m);
 }
 
+function isMemberAdvanceIssue(row) {
+  const toAcc = String(row?.to_account || '').trim().toUpperCase();
+  const cat = String(row?.category || '').trim().toLowerCase();
+  return toAcc === 'MEMBER_ADVANCE' || (cat.includes('advance') && !cat.includes('return'));
+}
+
+function isMemberAdvanceReturn(row) {
+  const fromAcc = String(row?.from_account || '').trim().toUpperCase();
+  const cat = String(row?.category || '').trim().toLowerCase();
+  return fromAcc === 'MEMBER_ADVANCE' || cat.includes('return');
+}
+
 export function getTransferBadge(row) {
   const mode = row?.mode;
   const fromAcc = String(row?.from_account || '').trim().toUpperCase();
   const toAcc = String(row?.to_account || '').trim().toUpperCase();
 
+  if (toAcc === 'MEMBER_ADVANCE') return 'ADV→M';
+  if (fromAcc === 'MEMBER_ADVANCE') return 'M→RET';
   if (isBankToInvestmentMode(mode) || toAcc === 'INVESTMENT_FD') return 'B→I';
   if (isInvestmentToBankMode(mode) || fromAcc === 'INVESTMENT_FD') return 'I→B';
   if (isBankToBankMode(mode)) return 'B→B';
@@ -71,6 +88,38 @@ export function getTransferBadge(row) {
   return mode || 'TRANSFER';
 }
 
+export function isTransferEntry(row) {
+  const t = String(row?.type || '').trim().toLowerCase();
+  if (t === 'transfer' || t === 'contra') return true;
+  if (isTransferMode(row?.mode)) return true;
+  const cat = String(row?.category || '').trim().toLowerCase();
+  return (
+    cat.includes('contra') ||
+    cat.includes('cash deposit to bank') ||
+    cat.includes('bank withdrawal to cash') ||
+    cat.includes('bank to bank') ||
+    cat.includes('bank transfer') ||
+    cat.includes('bank to investment') ||
+    cat.includes('investment to bank') ||
+    cat.includes('advance')
+  );
+}
+
+export function isCashBacklogSettlementTransfer(row) {
+  return isCashBlMode(row?.mode);
+}
+
+function resolveCashActorKey(row, profilesByEmail = {}, emailByName = {}) {
+  const rawVal = row?.created_by || row?.collected_by || row?.updated_by || '';
+  const k = normalizeKey(rawVal);
+  if (!k) return 'unassigned';
+  if (profilesByEmail[k]) return k;
+  if (emailByName[k]) return emailByName[k];
+  return k;
+}
+// [SECTION: PARSERS & MODE CHECKS END]
+
+// [SECTION: OPENING & CASH BL OFFSET START]
 export function resolveOpeningForYear(openingRows, targetYearStr) {
   const list = Array.isArray(openingRows) ? openingRows : [];
   if (list.length === 0) {
@@ -113,35 +162,6 @@ export function resolveOpeningForYear(openingRows, targetYearStr) {
   };
 }
 
-export function isTransferEntry(row) {
-  const t = String(row?.type || '').trim().toLowerCase();
-  if (t === 'transfer' || t === 'contra') return true;
-  if (isTransferMode(row?.mode)) return true;
-  const cat = String(row?.category || '').trim().toLowerCase();
-  return (
-    cat.includes('contra') ||
-    cat.includes('cash deposit to bank') ||
-    cat.includes('bank withdrawal to cash') ||
-    cat.includes('bank to bank') ||
-    cat.includes('bank transfer') ||
-    cat.includes('bank to investment') ||
-    cat.includes('investment to bank')
-  );
-}
-
-export function isCashBacklogSettlementTransfer(row) {
-  return isCashBlMode(row?.mode);
-}
-
-function resolveCashActorKey(row, profilesByEmail = {}, emailByName = {}) {
-  const rawVal = row?.created_by || row?.collected_by || row?.updated_by || '';
-  const k = normalizeKey(rawVal);
-  if (!k) return 'unassigned';
-  if (profilesByEmail[k]) return k;
-  if (emailByName[k]) return emailByName[k];
-  return k;
-}
-
 export function computeCashBlOffset(
   entries = [],
   { profilesByEmail = {}, emailByName = {} } = {}
@@ -181,7 +201,9 @@ export function computeCashBlOffset(
     blByUser,
   };
 }
+// [SECTION: OPENING & CASH BL OFFSET END]
 
+// [SECTION: USER-WISE CASH & BANK-WISE SPLIT START]
 export function buildUserWiseCash({
   cashHolders = [],
   paymentYearEntries = [],
@@ -299,16 +321,11 @@ export function buildBankWiseSplit({
   let expenseBlankFromTotal = 0;
   let emptyBankCount = 0;
   let emptyBankTotal = 0;
-  let temp344kTotal = 0;
 
   (Array.isArray(paymentYearEntries) ? paymentYearEntries : [])
     .filter((r) => r && r.status === 'Paid')
     .forEach((r) => {
       const amt = Number(r?.amount) || 0;
-      if (String(r?.invoice_no || '').toUpperCase().includes('TEMP-141128')) {
-        temp344kTotal += amt;
-      }
-
       const rawFrom = String(r?.from_account || '').trim();
       const rawTo = String(r?.to_account || '').trim();
       const fromAcc = normalizeBankCode(rawFrom);
@@ -316,6 +333,14 @@ export function buildBankWiseSplit({
 
       if (isTransferEntry(r)) {
         const dir = getTransferDirection(r);
+        if (dir === 'ADVANCE_ISSUE') {
+          if (fromAcc && fromAcc !== 'CASH') ensureBank(fromAcc).delta -= amt;
+          return;
+        }
+        if (dir === 'ADVANCE_RETURN') {
+          if (toAcc && toAcc !== 'CASH') ensureBank(toAcc).delta += amt;
+          return;
+        }
         if (dir === 'BANK_TO_INVESTMENT') {
           if (!fromAcc) {
             emptyBankCount += 1;
@@ -391,17 +416,21 @@ export function buildBankWiseSplit({
       expenseBlankFromCount,
       expenseBlankFromTotal,
       cashBlTotal,
-      temp344kTotal,
     },
   };
 }
+// [SECTION: USER-WISE CASH & BANK-WISE SPLIT END]
 
+// [SECTION: TRANSFER DIRECTION & EVENT MATCHERS START]
 export function getTransferDirection(row) {
   const mode = String(row?.mode || '').trim();
   const modeLower = mode.toLowerCase();
   const fromAcc = String(row?.from_account || '').trim().toUpperCase();
   const toAcc = String(row?.to_account || '').trim().toUpperCase();
   const hay = `${modeLower} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
+
+  if (isMemberAdvanceIssue(row)) return 'ADVANCE_ISSUE';
+  if (isMemberAdvanceReturn(row)) return 'ADVANCE_RETURN';
 
   if (
     isBankToInvestmentMode(mode) ||
@@ -524,7 +553,9 @@ export function splitArrearsAndCurrent(rows, selectedYear) {
     currentTotal: current.reduce((s, r) => s + (Number(r.amount) || 0), 0),
   };
 }
+// [SECTION: TRANSFER DIRECTION & EVENT MATCHERS END]
 
+// [SECTION: LEDGER COMPUTATION START]
 export function computeCashbookLedger(
   allEntries,
   {
@@ -569,6 +600,14 @@ export function computeCashbookLedger(
         priorOnlineNet -= amt;
       } else if (dir === 'INVESTMENT_TO_BANK') {
         priorOnlineNet += amt;
+      } else if (dir === 'ADVANCE_ISSUE') {
+        const fromAcc = String(r?.from_account || '').trim().toUpperCase();
+        if (isCashMode(r?.mode) || fromAcc === 'CASH') priorCashNet -= amt;
+        else if (fromAcc) priorOnlineNet -= amt;
+      } else if (dir === 'ADVANCE_RETURN') {
+        const toAcc = String(r?.to_account || '').trim().toUpperCase();
+        if (isCashMode(r?.mode) || toAcc === 'CASH') priorCashNet += amt;
+        else if (toAcc) priorOnlineNet += amt;
       }
       return;
     }
@@ -651,12 +690,26 @@ export function computeCashbookLedger(
   let transferBankToBank = 0;
   let transferBankToInvestment = 0;
   let transferInvestmentToBank = 0;
+  let transferAdvanceOut = 0;
+  let transferAdvanceReturn = 0;
 
   transfers.forEach((r) => {
     const amt = Number(r.amount) || 0;
     transferTotal += amt;
     const dir = getTransferDirection(r);
 
+    if (dir === 'ADVANCE_ISSUE') {
+      transferAdvanceOut += amt;
+      const fromAcc = String(r?.from_account || '').trim().toUpperCase();
+      if (isCashMode(r?.mode) || fromAcc === 'CASH') transferCashToBankRaw += amt;
+      return;
+    }
+    if (dir === 'ADVANCE_RETURN') {
+      transferAdvanceReturn += amt;
+      const toAcc = String(r?.to_account || '').trim().toUpperCase();
+      if (isCashMode(r?.mode) || toAcc === 'CASH') transferBankToCash += amt;
+      return;
+    }
     if (dir === 'BANK_TO_INVESTMENT') {
       transferBankToInvestment += amt;
       return;
@@ -696,8 +749,7 @@ export function computeCashbookLedger(
   const cashClosingBalance =
     Math.round((effectiveCashOpening + cashIn - cashOut + cashTransferDelta) * 100) / 100;
   const onlineClosingBalance =
-    Math.round((effectiveOnlineOpening + onlineIn - onlineOut + onlineTransferDelta) * 100) /
-    100;
+    Math.round((effectiveOnlineOpening + onlineIn - onlineOut + onlineTransferDelta) * 100) / 100;
 
   const groupByCategory = (list) => {
     const map = {};
@@ -747,6 +799,8 @@ export function computeCashbookLedger(
     transferBankToBank,
     transferBankToInvestment,
     transferInvestmentToBank,
+    transferAdvanceOut,
+    transferAdvanceReturn,
     transferBacklogSettlement,
     cashTransferDelta,
     onlineTransferDelta,
@@ -765,3 +819,4 @@ export function computeCashbookLedger(
 export function checkCashbookAccess(lockRule, { isSuperadmin = false, canEdit = false } = {}) {
   return evaluateModuleTimeLock(lockRule, { isSuperadmin, canEdit });
 }
+// [SECTION: LEDGER COMPUTATION END]

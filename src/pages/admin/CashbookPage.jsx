@@ -13,6 +13,9 @@ import {
   Landmark,
   Users,
   Bug,
+  RefreshCw,
+  ArrowDownLeft,
+  ArrowUpRight,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
@@ -24,7 +27,8 @@ import {
   isCashMode,
   isInvestmentToBankMode,
   normalizeKey,
-} from '../../utils/accountsHelpers';
+} from '../../utils/accounts/accountsHelpers';
+
 import {
   CASHBOOK_EVENTS,
   buildBankWiseSplit,
@@ -36,6 +40,7 @@ import {
   isUpiOrOnlineCashbookMode,
   resolveOpeningForYear,
 } from '../../utils/cashbookHelpers';
+import { buildAdvanceLedgerDataset } from '../../utils/reports/custodyHelpers';
 import CashbookSummaryCards from '../../components/cashbook/CashbookSummaryCards';
 import CashbookPrintReport from '../../components/cashbook/CashbookPrintReport';
 import {
@@ -47,6 +52,7 @@ import {
 import { printHtmlToPdf } from '../../utils/htmlToPdfPrint';
 import { showError } from '../../utils/alert';
 
+// [SECTION: CONSTANTS & FETCHERS START]
 const DETAIL_PAGE_SIZE = 10;
 const FETCH_BATCH_SIZE = 1000;
 const MAX_FETCH_ROWS = 50000;
@@ -87,8 +93,10 @@ async function fetchActiveInvestments() {
   );
   return { data: rows, error: null };
 }
+// [SECTION: CONSTANTS & FETCHERS END]
 
 export default function CashbookPage() {
+  // [SECTION: AUTH & STATE START]
   const { profile, activeRole } = useAuth();
   const { isMarathi, t } = useLanguage();
   const { canEdit } = usePermission(activeRole);
@@ -100,6 +108,7 @@ export default function CashbookPage() {
   const [entries, setEntries] = useState([]);
   const [openingRows, setOpeningRows] = useState([]);
   const [profilesByEmail, setProfilesByEmail] = useState({});
+  const [profilesById, setProfilesById] = useState({});
   const [emailByName, setEmailByName] = useState({});
   const [activeInvestments, setActiveInvestments] = useState([]);
   const [lockRule, setLockRule] = useState(null);
@@ -114,7 +123,9 @@ export default function CashbookPage() {
   const [activeCategoryGroup, setActiveCategoryGroup] = useState(null);
   const [modalModeFilter, setModalModeFilter] = useState('ALL');
   const [detailPage, setDetailPage] = useState(1);
+  // [SECTION: STATE END]
 
+  // [SECTION: DATA LOADING START]
   const loadCashbookData = useCallback(async () => {
     setLoading(true);
     const [accRes, lockRes, balRes, invRes, profRes] = await Promise.all([
@@ -147,9 +158,11 @@ export default function CashbookPage() {
 
     if (Array.isArray(profRes?.data)) {
       const byEmail = {};
+      const byId = {};
       const byName = {};
       profRes.data.forEach((p) => {
         const name = String(p.full_name || '').trim();
+        if (p.id && name) byId[String(p.id)] = name;
         const emailKey = normalizeKey(p.email);
         if (emailKey && name) {
           byEmail[emailKey] = name;
@@ -157,6 +170,7 @@ export default function CashbookPage() {
         }
       });
       setProfilesByEmail(byEmail);
+      setProfilesById(byId);
       setEmailByName(byName);
     }
 
@@ -176,7 +190,9 @@ export default function CashbookPage() {
   useEffect(() => {
     loadCashbookData();
   }, [loadCashbookData]);
+  // [SECTION: DATA LOADING END]
 
+  // [SECTION: LEDGER, BANK SPLIT, ADVANCES & INVESTMENT SUMMARY START]
   const accessStatus = useMemo(
     () => checkCashbookAccess(lockRule, { isSuperadmin, canEdit: hasCashbookEdit }),
     [lockRule, isSuperadmin, hasCashbookEdit]
@@ -239,62 +255,6 @@ export default function CashbookPage() {
     [paymentYearEntries, selectedYear, eventKey, openingConfig]
   );
 
-  const investmentSummary = useMemo(() => {
-    const closing =
-      Math.round(
-        activeInvestments.reduce((sum, r) => sum + (Number(r?.principal_amount) || 0), 0) * 100
-      ) / 100;
-    const opening = Number(openingConfig.openingInvestmentBalance) || 0;
-    const cashClosing = Math.round((Number(ledger.cashClosingBalance || 0)) * 100) / 100;
-
-    let bankToInvestment = 0;
-    let investmentToBank = 0;
-    (ledger.transfers || []).forEach((r) => {
-      const amt = Number(r?.amount) || 0;
-      const toAcc = String(r?.to_account || '').trim().toUpperCase();
-      const fromAcc = String(r?.from_account || '').trim().toUpperCase();
-      if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') bankToInvestment += amt;
-      else if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') {
-        investmentToBank += amt;
-      }
-    });
-
-    const bankClosing =
-      Math.round(
-        (Number(ledger.onlineClosingBalance || 0) - bankToInvestment + investmentToBank) * 100
-      ) / 100;
-    const grandTotal = Math.round((cashClosing + bankClosing + closing) * 100) / 100;
-
-    return {
-      opening,
-      closing,
-      count: activeInvestments.length,
-      cashClosing,
-      bankClosing,
-      grandTotal,
-      bankToInvestment,
-      investmentToBank,
-    };
-  }, [
-    activeInvestments,
-    openingConfig.openingInvestmentBalance,
-    ledger.cashClosingBalance,
-    ledger.onlineClosingBalance,
-    ledger.transfers,
-  ]);
-
-  const adjustedLedger = useMemo(
-    () => ({
-      ...ledger,
-      onlineClosingBalance: investmentSummary.bankClosing,
-      closingBalance:
-        Math.round(
-          (Number(ledger.cashClosingBalance || 0) + investmentSummary.bankClosing) * 100
-        ) / 100,
-    }),
-    [ledger, investmentSummary.bankClosing]
-  );
-
   const userWiseCash = useMemo(
     () =>
       buildUserWiseCash({
@@ -317,6 +277,133 @@ export default function CashbookPage() {
     [openingConfig.bankAccounts, paymentYearEntries, cashBlInfo.cashBlTotal, isMarathi]
   );
 
+  const advanceLedger = useMemo(
+    () => buildAdvanceLedgerDataset(entries, profilesById),
+    [entries, profilesById]
+  );
+  const advanceSummary = advanceLedger?.totals || null;
+
+  const pendingCashAdvanceHolders = useMemo(() => {
+    const holders = Array.isArray(advanceLedger?.holders) ? advanceLedger.holders : [];
+    return holders
+      .map((h) => ({
+        userId: h.userId,
+        name: h.name,
+        issued: Number(h.cash?.issued || 0),
+        used: Number(h.cash?.used || 0),
+        returned: Number(h.cash?.returned || 0),
+        balance: Math.round((Number(h.cash?.balance || 0)) * 100) / 100,
+      }))
+      .filter((h) => h.balance > 0)
+      .sort((a, b) => b.balance - a.balance);
+  }, [advanceLedger?.holders]);
+
+  const pendingCashAdvanceTotal = useMemo(
+    () =>
+      Math.round(
+        pendingCashAdvanceHolders.reduce((s, h) => s + h.balance, 0) * 100
+      ) / 100,
+    [pendingCashAdvanceHolders]
+  );
+
+  // FD Movement lists (I→B matured/closed to bank, B→I new FD created)
+  const fdMovement = useMemo(() => {
+    const maturedToBank = [];
+    const newFromBank = [];
+    let totalI2B = 0;
+    let totalB2I = 0;
+
+    (ledger.transfers || []).forEach((r) => {
+      const amt = Number(r?.amount) || 0;
+      const toAcc = String(r?.to_account || '').trim().toUpperCase();
+      const fromAcc = String(r?.from_account || '').trim().toUpperCase();
+
+      if (isInvestmentToBankMode(r?.mode) || fromAcc === 'INVESTMENT_FD') {
+        maturedToBank.push(r);
+        totalI2B += amt;
+      } else if (isBankToInvestmentMode(r?.mode) || toAcc === 'INVESTMENT_FD') {
+        newFromBank.push(r);
+        totalB2I += amt;
+      }
+    });
+
+    const netDelta = Math.round((totalB2I - totalI2B) * 100) / 100;
+
+    return {
+      maturedToBank,
+      newFromBank,
+      totalI2B: Math.round(totalI2B * 100) / 100,
+      totalB2I: Math.round(totalB2I * 100) / 100,
+      netDelta,
+    };
+  }, [ledger.transfers]);
+
+  const investmentSummary = useMemo(() => {
+    const dbPrincipalTotal =
+      Math.round(
+        activeInvestments.reduce((sum, r) => sum + (Number(r?.principal_amount) || 0), 0) * 100
+      ) / 100;
+    const opening = Number(openingConfig.openingInvestmentBalance) || 0;
+    const calculatedClosing =
+      Math.round((opening + fdMovement.totalB2I - fdMovement.totalI2B) * 100) / 100;
+
+    const closing =
+      activeInvestments.length > 0 ? dbPrincipalTotal : calculatedClosing;
+
+    const cashClosing = Math.round((Number(ledger.cashClosingBalance || 0)) * 100) / 100;
+
+    const bankSplitSum =
+      bankWiseSplit.length > 0
+        ? Math.round(
+            bankWiseSplit.reduce((s, b) => s + (Number(b?.closing) || 0), 0) * 100
+          ) / 100
+        : null;
+    const bankClosing =
+      bankSplitSum !== null
+        ? bankSplitSum
+        : Math.round((Number(ledger.onlineClosingBalance || 0)) * 100) / 100;
+
+    const openAdvanceTotal = Number(advanceSummary?.totalBalance || 0) || 0;
+    const grandTotal =
+      Math.round((cashClosing + bankClosing + openAdvanceTotal + closing) * 100) / 100;
+
+    return {
+      opening,
+      calculatedClosing,
+      closing,
+      count: activeInvestments.length,
+      cashClosing,
+      bankClosing,
+      openAdvanceTotal,
+      grandTotal,
+      bankToInvestment: fdMovement.totalB2I,
+      investmentToBank: fdMovement.totalI2B,
+    };
+  }, [
+    activeInvestments,
+    openingConfig.openingInvestmentBalance,
+    fdMovement.totalB2I,
+    fdMovement.totalI2B,
+    ledger.cashClosingBalance,
+    ledger.onlineClosingBalance,
+    bankWiseSplit,
+    advanceSummary?.totalBalance,
+  ]);
+
+  const adjustedLedger = useMemo(
+    () => ({
+      ...ledger,
+      onlineClosingBalance: investmentSummary.bankClosing,
+      closingBalance:
+        Math.round(
+          (Number(ledger.cashClosingBalance || 0) + investmentSummary.bankClosing) * 100
+        ) / 100,
+    }),
+    [ledger, investmentSummary.bankClosing]
+  );
+  // [SECTION: LEDGER, BANK SPLIT, ADVANCES & INVESTMENT SUMMARY END]
+
+  // [SECTION: MODAL & PRINT HANDLERS START]
   const activeEventObj =
     CASHBOOK_EVENTS.find((ev) => ev.value === eventKey) || CASHBOOK_EVENTS[0];
   const eventLabel = isMarathi ? activeEventObj.mr : activeEventObj.en;
@@ -378,6 +465,7 @@ export default function CashbookPage() {
       printHtmlToPdf('cashbook-print-sheet', docTitle);
     }, 150);
   };
+  // [SECTION: MODAL & PRINT HANDLERS END]
 
   if (accessStatus.isLocked) {
     return (
@@ -408,7 +496,7 @@ export default function CashbookPage() {
 
   return (
     <div className="space-y-2 sm:space-y-2.5">
-      {/* Compact Header + Filters + PDF */}
+      {/* Compact Header + Filters + Refresh + PDF */}
       <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-2 text-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -429,6 +517,17 @@ export default function CashbookPage() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={loadCashbookData}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[10px] sm:text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              title={isMarathi ? 'ताज्या नोंदी रिफ्रेश करा' : 'Refresh cashbook'}
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{isMarathi ? 'रिफ्रेश' : 'Refresh'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowAuditDebug((v) => !v)}
@@ -518,7 +617,7 @@ export default function CashbookPage() {
         </div>
       </div>
 
-      {/* Temporary Audit / Blank Account Checking Strip */}
+      {/* Audit / Blank Account Checking Strip (No hardcode) */}
       {showAuditDebug && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-950 tabular-nums">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -535,17 +634,19 @@ export default function CashbookPage() {
               Cash BL: <strong>{fmtAmt(auditStats.cashBlTotal)}</strong>
             </span>
             <span>
-              TEMP-141128: <strong>{fmtAmt(auditStats.temp344kTotal)}</strong>
+              FD Transfers: <strong>B→I {fmtAmt(investmentSummary.bankToInvestment)}</strong> /{' '}
+              <strong>I→B {fmtAmt(investmentSummary.investmentToBank)}</strong>
             </span>
           </div>
         </div>
       )}
 
-      {/* Summary Cards + Separate Investment & Total Strip */}
+      {/* Summary Cards + Separate Investment, Advances & Total Strip */}
       <CashbookSummaryCards
         ledger={adjustedLedger}
         openingConfig={openingConfig}
         investmentSummary={investmentSummary}
+        advanceSummary={advanceSummary}
         isMarathi={isMarathi}
         fmtAmt={fmtAmt}
         onOpenTransfers={openTransfersModal}
@@ -558,6 +659,7 @@ export default function CashbookPage() {
           eventLabel={eventLabel}
           ledger={adjustedLedger}
           investmentSummary={investmentSummary}
+          advanceSummary={advanceSummary}
           includeDetails={includeDetailsInPrint}
           isMarathi={isMarathi}
         />
@@ -656,7 +758,7 @@ export default function CashbookPage() {
         </div>
       )}
 
-      {/* Bottom Breakdown: User-wise Cash in Hand & Bank-wise Split */}
+      {/* [SECTION: USER-WISE CASH IN HAND & BANK-WISE SPLIT START] */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 text-xs">
         <div className="bg-white rounded-xl sm:rounded-2xl border border-amber-200 p-3 sm:p-3.5 space-y-2">
           <div className="flex items-center justify-between border-b border-amber-100 pb-1.5">
@@ -690,6 +792,39 @@ export default function CashbookPage() {
               ))}
             </div>
           )}
+
+          {/* [SECTION: PENDING CASH ADVANCE (MEMBER CUSTODY) START] */}
+          {pendingCashAdvanceHolders.length > 0 && (
+            <div className="pt-1.5 border-t border-sky-200 bg-sky-50/60 rounded-lg px-2 py-1.5 space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-extrabold text-sky-950 tabular-nums">
+                <span>
+                  {isMarathi
+                    ? 'रोख अ‍ॅडव्हान्स बाकी (Member Custody)'
+                    : 'Pending Cash Advance (Members)'}
+                </span>
+                <span>{fmtAmt(pendingCashAdvanceTotal)}</span>
+              </div>
+              <div className="divide-y divide-sky-100">
+                {pendingCashAdvanceHolders.map((h) => (
+                  <div
+                    key={h.userId}
+                    className="py-1 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="font-bold text-slate-800 truncate">{h.name}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[9px] font-extrabold shrink-0">
+                        Adv Pending
+                      </span>
+                    </div>
+                    <span className="font-black text-sky-900 tabular-nums shrink-0">
+                      {fmtAmt(h.balance)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* [SECTION: PENDING CASH ADVANCE (MEMBER CUSTODY) END] */}
 
           <div className="pt-1.5 border-t border-amber-100 flex items-center justify-between text-[11px] font-bold text-amber-900 tabular-nums">
             <span>{isMarathi ? 'बॅकलॉग (Cash BL — स्वतंत्र)' : 'Cash BL (Separate)'}</span>
@@ -746,6 +881,128 @@ export default function CashbookPage() {
           </div>
         </div>
       </div>
+      {/* [SECTION: USER-WISE CASH IN HAND & BANK-WISE SPLIT END] */}
+
+      {/* [SECTION: FD MOVEMENT (I→B & B→I) & RECONCILIATION — AT THE END] */}
+      <div className="space-y-2 text-xs">
+        {/* Reconciliation Formula Bar */}
+        <div className="bg-purple-50/90 border border-purple-200 rounded-xl sm:rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs font-bold text-purple-950">
+            <span>
+              {isMarathi ? 'Old Investment:' : 'Old Investment:'}{' '}
+              <strong>{fmtAmt(investmentSummary.opening)}</strong>
+            </span>
+            <span className="text-purple-500">+</span>
+            <span>
+              ({isMarathi ? 'New FD B→I:' : 'New FD B→I:'}{' '}
+              <strong className="text-purple-700">{fmtAmt(fdMovement.totalB2I)}</strong>
+            </span>
+            <span className="text-purple-500">−</span>
+            <span>
+              {isMarathi ? 'Matured I→B:' : 'Matured I→B:'}{' '}
+              <strong className="text-emerald-700">{fmtAmt(fdMovement.totalI2B)}</strong>)
+            </span>
+          </div>
+          <div className="text-xs sm:text-sm font-black text-purple-950">
+            = {isMarathi ? 'New Investment:' : 'New Investment:'}{' '}
+            <span className="text-purple-800">{fmtAmt(investmentSummary.calculatedClosing)}</span>
+          </div>
+        </div>
+
+        {(fdMovement.maturedToBank.length > 0 || fdMovement.newFromBank.length > 0) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+            {/* Matured / Closed FD -> Bank (I→B) */}
+            <div className="bg-white rounded-xl sm:rounded-2xl border border-emerald-200 p-3 sm:p-3.5 space-y-2">
+              <div className="flex items-center justify-between border-b border-emerald-100 pb-1.5">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-900">
+                  <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-700" />
+                  {isMarathi
+                    ? 'मॅच्युअर / परत आलेल्या FD (I→B)'
+                    : 'Matured / Returned FD (I→B)'}
+                </span>
+                <span className="text-[11px] font-black text-emerald-800 tabular-nums">
+                  {fmtAmt(fdMovement.totalI2B)}
+                </span>
+              </div>
+
+              {fdMovement.maturedToBank.length === 0 ? (
+                <div className="text-[11px] text-slate-400">
+                  {isMarathi ? 'कोणतीही I→B नोंद नाही.' : 'No I→B entries.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-emerald-50">
+                  {fdMovement.maturedToBank.map((r) => (
+                    <div key={r.id} className="py-1.5 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {r.description || catLabel(r.category || 'FD Closure')}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {formatShortDate(r.date, {
+                            marathi: isMarathi,
+                            marathiDigits: isMarathi,
+                          })}
+                          {r.transaction_ref ? ` • Ref: ${r.transaction_ref}` : ''}
+                          {r.invoice_no ? ` • ${r.invoice_no}` : ''}
+                          {r.note ? ` • ${r.note}` : ''}
+                        </div>
+                      </div>
+                      <span className="font-black text-emerald-700 tabular-nums shrink-0">
+                        +{fmtAmt(r.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* New FD from Bank (B→I) */}
+            <div className="bg-white rounded-xl sm:rounded-2xl border border-purple-200 p-3 sm:p-3.5 space-y-2">
+              <div className="flex items-center justify-between border-b border-purple-100 pb-1.5">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-purple-900">
+                  <ArrowUpRight className="w-3.5 h-3.5 text-purple-700" />
+                  {isMarathi ? 'नव्याने केलेल्या FD (B→I)' : 'New FD Created (B→I)'}
+                </span>
+                <span className="text-[11px] font-black text-purple-800 tabular-nums">
+                  {fmtAmt(fdMovement.totalB2I)}
+                </span>
+              </div>
+
+              {fdMovement.newFromBank.length === 0 ? (
+                <div className="text-[11px] text-slate-400">
+                  {isMarathi ? 'कोणतीही B→I नोंद नाही.' : 'No B→I entries.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-purple-50">
+                  {fdMovement.newFromBank.map((r) => (
+                    <div key={r.id} className="py-1.5 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {r.description || catLabel(r.category || 'Fixed Deposit')}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {formatShortDate(r.date, {
+                            marathi: isMarathi,
+                            marathiDigits: isMarathi,
+                          })}
+                          {r.from_account ? ` • ${r.from_account}` : ''}
+                          {r.transaction_ref ? ` • Ref: ${r.transaction_ref}` : ''}
+                          {r.invoice_no ? ` • ${r.invoice_no}` : ''}
+                          {r.note ? ` • ${r.note}` : ''}
+                        </div>
+                      </div>
+                      <span className="font-black text-purple-700 tabular-nums shrink-0">
+                        {fmtAmt(r.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+      {/* [SECTION: FD MOVEMENT (I→B & B→I) & RECONCILIATION END] */}
 
       {/* Category / Transfer Detail Modal */}
       {activeCategoryGroup && (

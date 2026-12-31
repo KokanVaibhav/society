@@ -1,7 +1,7 @@
 // src/components/accounts/AccountsFilterBar.jsx
 import React from 'react';
 import { Search, RotateCcw } from 'lucide-react';
-import { ACCOUNT_ENDPOINT_OPTIONS, toProperCase } from '../../utils/accountsHelpers';
+import { ACCOUNT_ENDPOINT_OPTIONS, toProperCase } from '../../utils/accounts/accountsHelpers';
 import { toMarathiDigits } from '../../utils/formatters';
 
 export default function AccountsFilterBar({

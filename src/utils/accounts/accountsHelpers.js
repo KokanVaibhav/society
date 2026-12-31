@@ -1,5 +1,5 @@
 // src/utils/accountsHelpers.js
-import { supabase } from '../config/supabaseClient';
+import { supabase } from '../../config/supabaseClient';
 
 export const PAGE_SIZE = 20;
 export const DATA_MIN_YEAR = 2012;

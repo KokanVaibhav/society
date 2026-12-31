@@ -4,8 +4,9 @@ import {
   isBankToCashMode,
   isCashToBankMode,
   isTransferMode,
-} from '../accountsHelpers';
+} from '../accounts/accountsHelpers';
 
+// [SECTION: CONSTANTS & CLASSIFICATION START]
 const PUJA_KEYS = ['puja', 'pujechi', 'pujeche', 'पूजा', 'पूजेची', 'sponsor', 'प्रायोजक'];
 const HOLI_KEYS = ['holi', 'होळी'];
 const JATRA_KEYS = ['jatra', 'जत्रा', 'जागेवाला'];
@@ -18,7 +19,9 @@ export const CUSTODY_EVENT_BUCKETS = [
   { key: 'Annual', mr: 'वार्षिक / NOC', en: 'Annual / NOC' },
   { key: 'Other', mr: 'इतर', en: 'Other' },
 ];
+// [SECTION: CONSTANTS & CLASSIFICATION END]
 
+// [SECTION: NORMALIZERS & MODE CHECKS START]
 export function escapeHtml(val = '') {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -37,6 +40,37 @@ export function isCashBlRow(row) {
   return m === 'cash bl' || m === 'cash_bl' || m === 'backlog';
 }
 
+export function normalizeEndpoint(val = '') {
+  return String(val || '').trim().toUpperCase();
+}
+
+export function isMemberAdvanceIssueRow(row) {
+  const t = String(row?.type || '').trim().toLowerCase();
+  const toAcc = normalizeEndpoint(row?.to_account);
+  const cat = String(row?.category || '').trim().toLowerCase();
+  return (
+    (t === 'transfer' || isTransferMode(row?.mode)) &&
+    (toAcc === 'MEMBER_ADVANCE' || (cat.includes('advance') && !cat.includes('return')))
+  );
+}
+
+export function isMemberAdvanceReturnRow(row) {
+  const t = String(row?.type || '').trim().toLowerCase();
+  const fromAcc = normalizeEndpoint(row?.from_account);
+  const cat = String(row?.category || '').trim().toLowerCase();
+  return (
+    (t === 'transfer' || isTransferMode(row?.mode)) &&
+    (fromAcc === 'MEMBER_ADVANCE' || cat.includes('return'))
+  );
+}
+
+export function isAdvanceCashBucket(row) {
+  if (isCashMode(row?.mode)) return true;
+  const fromAcc = normalizeEndpoint(row?.from_account);
+  const toAcc = normalizeEndpoint(row?.to_account);
+  return fromAcc === 'CASH' || toAcc === 'CASH';
+}
+
 export function isTransferRow(row) {
   const t = String(row?.type || '').trim().toLowerCase();
   if (t === 'transfer' || t === 'contra') return true;
@@ -47,7 +81,8 @@ export function isTransferRow(row) {
     cat.includes('cash deposit to bank') ||
     cat.includes('bank withdrawal to cash') ||
     cat.includes('bank to bank') ||
-    cat.includes('bank transfer')
+    cat.includes('bank transfer') ||
+    cat.includes('advance')
   );
 }
 
@@ -55,7 +90,19 @@ export function getTransferCashDelta(row) {
   const amt = Number(row?.amount) || 0;
   const mode = String(row?.mode || '').trim();
   const modeLower = mode.toLowerCase();
+  const fromAcc = normalizeEndpoint(row?.from_account);
+  const toAcc = normalizeEndpoint(row?.to_account);
   const hay = `${modeLower} ${row?.category || ''} ${row?.description || ''} ${row?.note || ''}`.toLowerCase();
+
+  // Member Advance issue: Cash out reduces Cash in Hand; Bank/UPI advance does not touch Cash in Hand
+  if (isMemberAdvanceIssueRow(row)) {
+    return isAdvanceCashBucket(row) ? -amt : 0;
+  }
+
+  // Member Advance return: Cash returned back to Cash increases Cash in Hand
+  if (isMemberAdvanceReturnRow(row)) {
+    return toAcc === 'CASH' || isCashMode(row?.mode) ? amt : 0;
+  }
 
   if (isBankToBankMode(mode) || hay.includes('bank to bank') || hay.includes('bank_to_bank')) {
     return 0;
@@ -66,6 +113,7 @@ export function getTransferCashDelta(row) {
     modeLower.includes('bank to cash') ||
     modeLower.includes('bank_to_cash') ||
     modeLower.includes('bank->cash') ||
+    fromAcc !== 'CASH' && toAcc === 'CASH' ||
     hay.includes('withdrawal') ||
     hay.includes('withdraw')
   ) {
@@ -77,6 +125,7 @@ export function getTransferCashDelta(row) {
     modeLower.includes('cash to bank') ||
     modeLower.includes('cash_to_bank') ||
     modeLower.includes('cash->bank') ||
+    fromAcc === 'CASH' && toAcc !== 'CASH' ||
     hay.includes('deposit to bank')
   ) {
     return -amt;
@@ -159,7 +208,9 @@ export function resolveEventBucket(row) {
   }
   return 'Other';
 }
+// [SECTION: NORMALIZERS & MODE CHECKS END]
 
+// [SECTION: OPENING CASH CONFIG START]
 export function resolveOpeningCashConfig(openingRows, paymentYearFilter, profilesById = {}) {
   const list = Array.isArray(openingRows) ? openingRows : [];
   if (list.length === 0) {
@@ -227,7 +278,224 @@ export function resolveOpeningCashConfig(openingRows, paymentYearFilter, profile
     openingBacklog: Number(picked?.cash_backlog ?? picked?.cash_bl ?? 0) || 0,
   };
 }
+// [SECTION: OPENING CASH CONFIG END]
 
+// [SECTION: ADVANCE LEDGER (CASH + BANK/UPI) START]
+function createBucketStats() {
+  return {
+    issued: 0,
+    used: 0,
+    returned: 0,
+    balance: 0,
+  };
+}
+
+export function buildAdvanceLedgerDataset(records = [], profilesById = {}) {
+  const rows = (Array.isArray(records) ? records : []).filter(
+    (r) => r && r.status !== 'Deleted'
+  );
+
+  const advancesById = new Map();
+  const holderMap = new Map();
+  const giverMap = new Map();
+  const bankAdvanceOutByAccount = new Map();
+  const bankAdvanceReturnByAccount = new Map();
+
+  const ensureHolder = (userId) => {
+    const key = String(userId || '').trim();
+    if (!key) return null;
+    if (!holderMap.has(key)) {
+      holderMap.set(key, {
+        userId: key,
+        name: profilesById[key] || key,
+        cash: createBucketStats(),
+        bank: createBucketStats(),
+        totalIssued: 0,
+        totalUsed: 0,
+        totalReturned: 0,
+        totalBalance: 0,
+        advanceCount: 0,
+      });
+    }
+    return holderMap.get(key);
+  };
+
+  const ensureGiver = (giverKey, label) => {
+    const key = normalizeKey(giverKey || label || 'unassigned');
+    if (!giverMap.has(key)) {
+      giverMap.set(key, {
+        giverKey: key,
+        name: label || key,
+        cash: createBucketStats(),
+        bank: createBucketStats(),
+        totalIssued: 0,
+        totalUsed: 0,
+        totalReturned: 0,
+        totalBalance: 0,
+        advanceCount: 0,
+      });
+    }
+    return giverMap.get(key);
+  };
+
+  // Pass 1: register Advance issues (Paid / active)
+  rows.forEach((r) => {
+    if (!isMemberAdvanceIssueRow(r)) return;
+    if (r.status === 'Deleted') return;
+
+    const amt = Number(r.amount) || 0;
+    const isCash = isAdvanceCashBucket(r);
+    const holderId = String(r.assigned_to_user_id || '').trim();
+    const giverKey = r.created_by_id || r.created_by || 'unassigned';
+    const giverLabel = profilesById[String(r.created_by_id || '')] || resolveRawActor(r);
+    const fromAcc = normalizeEndpoint(r.from_account);
+
+    if (!isCash && fromAcc && fromAcc !== 'CASH') {
+      bankAdvanceOutByAccount.set(
+        fromAcc,
+        (bankAdvanceOutByAccount.get(fromAcc) || 0) + amt
+      );
+    }
+
+    const advRecord = {
+      id: String(r.id),
+      holderId,
+      holderName: (holderId && profilesById[holderId]) || 'Member',
+      giverKey: normalizeKey(giverKey),
+      giverName: giverLabel,
+      date: r.date || '',
+      mode: r.mode || (isCash ? 'Cash' : 'UPI'),
+      fromAccount: fromAcc || (isCash ? 'CASH' : 'BANK'),
+      isCash,
+      status: r.status || 'Paid',
+      issued: amt,
+      used: 0,
+      returned: 0,
+      balance: amt,
+      raw: r,
+    };
+    advancesById.set(String(r.id), advRecord);
+
+    if (holderId) {
+      const h = ensureHolder(holderId);
+      h.advanceCount += 1;
+      if (isCash) h.cash.issued += amt;
+      else h.bank.issued += amt;
+    }
+
+    const g = ensureGiver(giverKey, giverLabel);
+    g.advanceCount += 1;
+    if (isCash) g.cash.issued += amt;
+    else g.bank.issued += amt;
+  });
+
+  // Pass 2: apply linked Expenses & Returns
+  rows.forEach((r) => {
+    const parentId = String(r.parent_advance_id || '').trim();
+    if (!parentId || !advancesById.has(parentId)) return;
+
+    const adv = advancesById.get(parentId);
+    const amt = Number(r.amount) || 0;
+    const typeLower = String(r.type || '').trim().toLowerCase();
+    const isReturn = isMemberAdvanceReturnRow(r);
+
+    if (typeLower === 'expense') {
+      adv.used += amt;
+      const useCash = isCashMode(r.mode) || (!r.from_account && adv.isCash);
+      if (adv.holderId) {
+        const h = ensureHolder(adv.holderId);
+        if (useCash) h.cash.used += amt;
+        else h.bank.used += amt;
+      }
+      const g = ensureGiver(adv.giverKey, adv.giverName);
+      if (useCash) g.cash.used += amt;
+      else g.bank.used += amt;
+    } else if (isReturn) {
+      adv.returned += amt;
+      const toAcc = normalizeEndpoint(r.to_account);
+      const retCash = isCashMode(r.mode) || toAcc === 'CASH';
+      if (!retCash && toAcc && toAcc !== 'CASH') {
+        bankAdvanceReturnByAccount.set(
+          toAcc,
+          (bankAdvanceReturnByAccount.get(toAcc) || 0) + amt
+        );
+      }
+      if (adv.holderId) {
+        const h = ensureHolder(adv.holderId);
+        if (retCash) h.cash.returned += amt;
+        else h.bank.returned += amt;
+      }
+      const g = ensureGiver(adv.giverKey, adv.giverName);
+      if (retCash) g.cash.returned += amt;
+      else g.bank.returned += amt;
+    }
+  });
+
+  const finalizeStats = (entry) => {
+    entry.cash.balance = Math.round((entry.cash.issued - entry.cash.used - entry.cash.returned) * 100) / 100;
+    entry.bank.balance = Math.round((entry.bank.issued - entry.bank.used - entry.bank.returned) * 100) / 100;
+    entry.totalIssued = Math.round((entry.cash.issued + entry.bank.issued) * 100) / 100;
+    entry.totalUsed = Math.round((entry.cash.used + entry.bank.used) * 100) / 100;
+    entry.totalReturned = Math.round((entry.cash.returned + entry.bank.returned) * 100) / 100;
+    entry.totalBalance = Math.round((entry.cash.balance + entry.bank.balance) * 100) / 100;
+    return entry;
+  };
+
+  const advances = Array.from(advancesById.values()).map((a) => ({
+    ...a,
+    balance: Math.round((a.issued - a.used - a.returned) * 100) / 100,
+  }));
+
+  const holders = Array.from(holderMap.values()).map(finalizeStats);
+  const givers = Array.from(giverMap.values()).map(finalizeStats);
+
+  const totals = advances.reduce(
+    (acc, a) => {
+      if (a.isCash) {
+        acc.cashIssued += a.issued;
+        acc.cashUsed += a.used;
+        acc.cashReturned += a.returned;
+        acc.cashBalance += a.balance;
+      } else {
+        acc.bankIssued += a.issued;
+        acc.bankUsed += a.used;
+        acc.bankReturned += a.returned;
+        acc.bankBalance += a.balance;
+      }
+      acc.totalIssued += a.issued;
+      acc.totalUsed += a.used;
+      acc.totalReturned += a.returned;
+      acc.totalBalance += a.balance;
+      return acc;
+    },
+    {
+      cashIssued: 0,
+      cashUsed: 0,
+      cashReturned: 0,
+      cashBalance: 0,
+      bankIssued: 0,
+      bankUsed: 0,
+      bankReturned: 0,
+      bankBalance: 0,
+      totalIssued: 0,
+      totalUsed: 0,
+      totalReturned: 0,
+      totalBalance: 0,
+    }
+  );
+
+  return {
+    advances,
+    holders,
+    givers,
+    totals,
+    bankAdvanceOutByAccount,
+    bankAdvanceReturnByAccount,
+  };
+}
+// [SECTION: ADVANCE LEDGER (CASH + BANK/UPI) END]
+
+// [SECTION: CUSTODY DATASET BUILDER START]
 export function buildCustodyDataset({
   records = [],
   openingRows = [],
@@ -372,6 +640,10 @@ export function buildCustodyDataset({
     }
   });
 
+  const advanceLedger = buildAdvanceLedgerDataset(filteredRecords, profilesById);
+  const holderById = new Map(advanceLedger.holders.map((h) => [normalizeKey(h.userId), h]));
+  const giverByKey = new Map(advanceLedger.givers.map((g) => [normalizeKey(g.giverKey), g]));
+
   const q = search.trim().toLowerCase();
 
   const rows = Array.from(map.values())
@@ -433,6 +705,9 @@ export function buildCustodyDataset({
           runningCashBalance: runningById.get(String(tx?.id ?? `${tx?.date}-${idx}`)) ?? null,
         }));
 
+      const advHeld = holderById.get(r.userKey) || null;
+      const advGiven = giverByKey.get(r.userKey) || null;
+
       return {
         ...r,
         cashBlOffset: Math.round(offset * 100) / 100,
@@ -443,6 +718,8 @@ export function buildCustodyDataset({
         totalExpense,
         grossTotal: totalIncome + totalExpense,
         cashInHand,
+        advanceHeld: advHeld,
+        advanceGiven: advGiven,
       };
     })
     .filter((r) => {
@@ -484,7 +761,9 @@ export function buildCustodyDataset({
   return {
     custodyRows: rows,
     totals,
+    advanceLedger,
     cashBacklogTotal: Math.round(blSum * 100) / 100,
     cashBacklogRows: blRows,
   };
 }
+// [SECTION: CUSTODY DATASET BUILDER END]

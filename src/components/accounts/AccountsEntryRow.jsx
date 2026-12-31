@@ -2,6 +2,7 @@
 import React from 'react';
 import { CheckCircle2, Pencil, Trash2 } from 'lucide-react';
 import RequestedApprovalActions from './RequestedApprovalActions';
+import { formatAdvanceShortCode } from '../../utils/accounts/accountEntryFormHelpers';
 import {
   getAccountEndpointLabel,
   getRowPaymentYear,
@@ -9,13 +10,14 @@ import {
   isCashMode,
   normalizeInvoiceNo,
   toProperCase,
-} from '../../utils/accountsHelpers';
+} from '../../utils/accounts/accountsHelpers';
 import { formatINR, toMarathiDigits } from '../../utils/formatters';
 
 export default function AccountsEntryRow({
   row,
   isMarathi,
   isSuperadmin,
+  canApproveRow = false,
   actorEmail,
   getSystemYear,
   creatorDisplay,
@@ -27,11 +29,13 @@ export default function AccountsEntryRow({
   onDelete,
   onReload,
 }) {
+  // [SECTION: ROW DERIVED VALUES START]
   const isTransfer = String(row?.type || '').toLowerCase() === 'transfer';
   const isIncome = row?.type === 'Income';
   const isPending = row?.status === 'Pending';
   const isRequested = row?.status === 'Requested';
   const cash = isCashMode(row?.mode);
+  const canApprove = Boolean(isSuperadmin || canApproveRow);
 
   const invoiceUpper = normalizeInvoiceNo(row?.invoice_no);
   const txnRefUpper = normalizeInvoiceNo(row?.transaction_ref);
@@ -56,9 +60,11 @@ export default function AccountsEntryRow({
     : isIncome
     ? 'text-emerald-700'
     : 'text-rose-700';
+  // [SECTION: ROW DERIVED VALUES END]
 
   return (
     <div className="bg-white rounded-xl border border-slate-200/90 px-3 py-2 md:px-3 md:py-1.5 flex flex-col md:flex-row md:items-center justify-between gap-1.5 md:gap-3 text-xs shadow-2xs">
+      {/* [SECTION: ROW DETAILS START] */}
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${typeBadgeClass}`}>
@@ -78,6 +84,11 @@ export default function AccountsEntryRow({
           {!isTransfer && !isIncome && !cash && fromLabel && (
             <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 text-[10px] font-bold">
               From: {fromLabel}
+            </span>
+          )}
+          {row.parent_advance_id && (
+            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[10px] font-bold">
+              {formatAdvanceShortCode(row.parent_advance_id)}
             </span>
           )}
           {row.flat_no && (
@@ -129,7 +140,9 @@ export default function AccountsEntryRow({
           </div>
         )}
       </div>
+      {/* [SECTION: ROW DETAILS END] */}
 
+      {/* [SECTION: AMOUNT, STATUS & ACTIONS START] */}
       <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 border-t md:border-t-0 pt-1.5 md:pt-0 border-slate-100">
         <div className="flex items-center gap-1.5 sm:gap-2">
           <span
@@ -159,7 +172,7 @@ export default function AccountsEntryRow({
           </span>
         </div>
 
-        {isRequested && (
+        {isRequested && canApprove && (
           <RequestedApprovalActions
             row={row}
             isMarathi={isMarathi}
@@ -203,6 +216,7 @@ export default function AccountsEntryRow({
           )}
         </div>
       </div>
+      {/* [SECTION: AMOUNT, STATUS & ACTIONS END] */}
     </div>
   );
 }

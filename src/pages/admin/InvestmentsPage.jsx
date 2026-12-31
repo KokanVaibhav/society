@@ -6,15 +6,19 @@ import {
   CalendarClock,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Edit3,
   FileDown,
   MessageSquareText,
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   User,
   UserCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabaseClient';
@@ -33,6 +37,8 @@ import {
 } from '../../utils/investmentHelpers';
 import InvestmentFormModal from '../../components/investments/InvestmentFormModal';
 
+const PAGE_SIZE = 10;
+
 export default function InvestmentsPage() {
   const { user, profile, activeRole } = useAuth();
   const { isMarathi } = useLanguage();
@@ -46,10 +52,12 @@ export default function InvestmentsPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Filters: 'ALL' | 'ACTIVE' | 'MATURING'
-  const [filterTab, setFilterTab] = useState('ALL');
+  // Filters & Search
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterTab, setFilterTab] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'IN-PROCESS' | 'MATURING' | 'CLOSED'
   const [selectedBank, setSelectedBank] = useState('');
   const [selectedHolder, setSelectedHolder] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -108,15 +116,21 @@ export default function InvestmentsPage() {
   };
 
   const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
     return rows.filter((item) => {
       const norm = normalizeStatus(item.inv_status);
       const daysLeft = getDaysRemaining(item.maturity_date);
 
       if (filterTab === 'ACTIVE') {
-        if (norm === 'CLOSED') return false;
+        if (norm !== 'ACTIVE') return false;
+      } else if (filterTab === 'IN-PROCESS') {
+        if (norm !== 'IN-PROCESS') return false;
       } else if (filterTab === 'MATURING') {
         if (norm === 'CLOSED') return false;
         if (daysLeft === null || daysLeft > 30) return false;
+      } else if (filterTab === 'CLOSED') {
+        if (norm !== 'CLOSED') return false;
       }
 
       if (selectedBank && String(item.bank_name || '').trim() !== selectedBank) {
@@ -127,9 +141,39 @@ export default function InvestmentsPage() {
         return false;
       }
 
+      if (q) {
+        const haystack = [
+          item.inv_id,
+          item.inv_type,
+          item.bank_name,
+          item.fd_receipt_no,
+          item.name_on_fd,
+          item.nominies_on_fd,
+          item.inv_note,
+          item.created_by,
+          item.inv_status,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
       return true;
     });
-  }, [rows, filterTab, selectedBank, selectedHolder]);
+  }, [rows, filterTab, selectedBank, selectedHolder, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterTab, selectedBank, selectedHolder]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedRows = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredRows.slice(start, start + PAGE_SIZE);
+  }, [filteredRows, safePage]);
 
   const openAddModal = () => {
     setEditingRecord(null);
@@ -170,6 +214,9 @@ export default function InvestmentsPage() {
     return 'border-l-4 border-l-blue-600';
   };
 
+  const fmtNum = (val) => (isMarathi ? toMarathiDigits(val) : val);
+  const hasAnyFilter = Boolean(searchQuery.trim() || selectedBank || selectedHolder || filterTab !== 'ALL');
+
   return (
     <div className="space-y-2 sm:space-y-2.5 overflow-x-hidden max-w-full">
       {/* Compact Top Header */}
@@ -184,9 +231,14 @@ export default function InvestmentsPage() {
             <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
-              {isMarathi ? 'गुंतवणूक' : 'Investments'}
-            </h1>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
+                {isMarathi ? 'गुंतवणूक' : 'Investments'}
+              </h1>
+              <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-extrabold tabular-nums">
+                {fmtNum(filteredRows.length)}
+              </span>
+            </div>
             <p className="hidden sm:block text-[10px] text-slate-500 leading-tight">
               {isMarathi
                 ? 'नवीनतम ठेव तारीख वर • बंद नोंदी सर्वात खाली'
@@ -337,13 +389,40 @@ export default function InvestmentsPage() {
         )}
       </div>
 
-      {/* Filter Pills + Clear Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+      {/* Search + Status Filter Pills */}
+      <div className="bg-white border border-slate-200/90 rounded-xl sm:rounded-2xl p-2 sm:px-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={
+              isMarathi
+                ? 'बँक, पावती क्र., नाव, नॉमिनी किंवा नोंद शोधा...'
+                : 'Search bank, receipt no, holder, nominee, note...'
+            }
+            className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-500 focus:bg-white"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
           {[
             { id: 'ALL', label: isMarathi ? 'सर्व' : 'All' },
             { id: 'ACTIVE', label: isMarathi ? 'सक्रीय' : 'Active' },
-            { id: 'MATURING', label: isMarathi ? 'मुदत संपणारे' : 'Maturing Soon' },
+            { id: 'IN-PROCESS', label: isMarathi ? 'प्रक्रियेत' : 'In-Process' },
+            { id: 'MATURING', label: isMarathi ? 'मुदत संपणारे' : 'Maturing' },
+            { id: 'CLOSED', label: isMarathi ? 'बंद' : 'Closed' },
           ].map((tab) => {
             const isSelected = filterTab === tab.id;
             return (
@@ -351,7 +430,7 @@ export default function InvestmentsPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterTab(tab.id)}
-                className={`px-3 py-1 rounded-full text-[11px] sm:text-xs font-extrabold border transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border transition cursor-pointer whitespace-nowrap ${
                   isSelected
                     ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -361,20 +440,22 @@ export default function InvestmentsPage() {
               </button>
             );
           })}
-        </div>
 
-        {(selectedBank || selectedHolder) && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedBank('');
-              setSelectedHolder('');
-            }}
-            className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
-          >
-            {isMarathi ? 'फिल्टर काढा' : 'Clear filter'}
-          </button>
-        )}
+          {hasAnyFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setFilterTab('ALL');
+                setSelectedBank('');
+                setSelectedHolder('');
+              }}
+              className="ml-1 px-2 py-1 text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer whitespace-nowrap"
+            >
+              {isMarathi ? 'रीसेट' : 'Reset'}
+            </button>
+          )}
+        </div>
       </div>
 
       {errorMsg && (
@@ -393,7 +474,7 @@ export default function InvestmentsPage() {
         </div>
       ) : (
         <>
-          {/* DESKTOP VIEW: Fits inside viewport without horizontal overflow */}
+          {/* DESKTOP VIEW */}
           <div className="hidden md:block bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
             <table className="w-full table-fixed text-left border-collapse">
               <thead>
@@ -410,7 +491,7 @@ export default function InvestmentsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[11.5px]">
-                {filteredRows.map((item) => {
+                {paginatedRows.map((item) => {
                   const daysLeft = getDaysRemaining(item.maturity_date);
                   const normStatus = normalizeStatus(item.inv_status);
                   const tenure = getTenureText(item.start_date, item.maturity_date, isMarathi);
@@ -512,9 +593,9 @@ export default function InvestmentsPage() {
             </table>
           </div>
 
-          {/* MOBILE VIEW: Extra-Compact Cards */}
+          {/* MOBILE VIEW */}
           <div className="md:hidden space-y-2">
-            {filteredRows.map((item) => {
+            {paginatedRows.map((item) => {
               const daysLeft = getDaysRemaining(item.maturity_date);
               const normStatus = normalizeStatus(item.inv_status);
               const tenure = getTenureText(item.start_date, item.maturity_date, isMarathi);
@@ -605,6 +686,56 @@ export default function InvestmentsPage() {
                 </div>
               );
             })}
+          </div>
+
+          {/* Pagination Bar: First / Prev / Next / Last */}
+          <div className="bg-white border border-slate-200/90 rounded-xl sm:rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="text-slate-600 font-semibold">
+              {isMarathi
+                ? `पान ${fmtNum(safePage)} / ${fmtNum(totalPages)} (${fmtNum(PAGE_SIZE)}/पान)`
+                : `Page ${safePage} of ${totalPages} (${PAGE_SIZE}/page)`}
+            </span>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage(1)}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                title={isMarathi ? 'पहिले पान' : 'First'}
+              >
+                <ChevronsLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isMarathi ? 'पहिले' : 'First'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>{isMarathi ? 'मागे' : 'Prev'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <span>{isMarathi ? 'पुढे' : 'Next'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage(totalPages)}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                title={isMarathi ? 'शेवटचे पान' : 'Last'}
+              >
+                <span className="hidden sm:inline">{isMarathi ? 'शेवटचे' : 'Last'}</span>
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </>
       )}

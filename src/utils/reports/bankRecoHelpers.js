@@ -8,7 +8,7 @@ import {
   isInvestmentToBankMode,
   isTransferMode,
   normalizeBankCode,
-} from '../accountsHelpers';
+} from '../accounts/accountsHelpers';
 
 export const BANK_PASSBOOK_PAGE_SIZE = 15;
 export const BANK_MATCH_PAGE_SIZE = 15;

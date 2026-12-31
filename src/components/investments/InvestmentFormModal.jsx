@@ -140,7 +140,7 @@ export default function InvestmentFormModal({
       inv_status: normalizeStatus(invStatus),
       reminder_days: parseReminderInput(reminderDaysText),
       name_on_fd: nameOnFd.trim(),
-      nominiesOnFd: nominiesOnFd.trim() || null,
+      nominies_on_fd: nominiesOnFd.trim() || null,
       inv_note: invNote.trim() || null,
       updated_by: actorName,
       updated_at: nowIso,
@@ -470,3 +470,4 @@ export default function InvestmentFormModal({
     </div>
   );
 }
+
