@@ -14,6 +14,7 @@ import {
   Check,
   X,
   Award,
+  KeyRound,
 } from 'lucide-react';
 import { supabase } from '../../config/supabaseClient';
 import { ROLES } from '../../config/modulePermissions';
@@ -63,16 +64,59 @@ function compareFlatNo(a, b) {
   return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true });
 }
 
+function isUsableMemberEmail(email, duplicateEmailSet) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@') || !clean.includes('.')) return false;
+  if (duplicateEmailSet.has(clean)) return false;
+  if (
+    clean.startsWith('noemail') ||
+    clean.startsWith('dummy') ||
+    clean.endsWith('.local') ||
+    clean.endsWith('.invalid') ||
+    clean.endsWith('.example')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function extractEdgeFunctionError(fnErr, fnData) {
+  if (fnData?.error) return String(fnData.error);
+  if (!fnErr) return 'Edge Function failed';
+
+  const ctx = fnErr.context;
+  if (ctx && typeof ctx.json === 'function') {
+    try {
+      const body = await ctx.json();
+      if (body?.error || body?.message) {
+        return `${body.error || body.message} (HTTP ${ctx.status || ''})`.trim();
+      }
+    } catch {
+      // ignore json parse error
+    }
+  }
+  if (ctx && typeof ctx.text === 'function') {
+    try {
+      const txt = await ctx.text();
+      if (txt) return `${txt} (HTTP ${ctx.status || ''})`.trim();
+    } catch {
+      // ignore text parse error
+    }
+  }
+  return fnErr.message || 'Edge Function returned a non-2xx status code';
+}
+
 export default function MembersManagementPage() {
   const { isMarathi, t } = useLanguage();
   const [profiles, setProfiles] = useState([]);
   const [flats, setFlats] = useState([]);
   const [customRoles, setCustomRoles] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [resettingUserId, setResettingUserId] = useState(null);
+  const [authActionUserId, setAuthActionUserId] = useState(null);
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'INACTIVE' | 'DUMMY' | 'REAL_LOGIN'
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [floorFilter, setFloorFilter] = useState('ALL');
 
@@ -83,6 +127,7 @@ export default function MembersManagementPage() {
   const [mobileDraft, setMobileDraft] = useState('');
 
   const [credsByUser, setCredsByUser] = useState({});
+  const [authCreatedIds, setAuthCreatedIds] = useState({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -113,6 +158,20 @@ export default function MembersManagementPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const duplicateEmailSet = useMemo(() => {
+    const counts = new Map();
+    profiles.forEach((p) => {
+      const em = String(p.email || '').trim().toLowerCase();
+      if (!em) return;
+      counts.set(em, (counts.get(em) || 0) + 1);
+    });
+    const dupes = new Set();
+    counts.forEach((cnt, em) => {
+      if (cnt > 1) dupes.add(em);
+    });
+    return dupes;
+  }, [profiles]);
 
   const roleOptions = useMemo(() => {
     const merged = [...BASE_ROLE_OPTIONS];
@@ -155,6 +214,14 @@ export default function MembersManagementPage() {
     const list = profiles.filter((p) => {
       const mType = getMemberType(p);
       const matchesType = typeFilter === 'ALL' || mType === typeFilter;
+
+      const isActive = p.status === 'active';
+      const hasUsableEmail = isUsableMemberEmail(p.email, duplicateEmailSet);
+
+      if (statusFilter === 'ACTIVE' && !isActive) return false;
+      if (statusFilter === 'INACTIVE' && isActive) return false;
+      if (statusFilter === 'DUMMY' && hasUsableEmail) return false;
+      if (statusFilter === 'REAL_LOGIN' && !hasUsableEmail) return false;
 
       const userRole = String(p.global_role || ROLES.MEMBERS).trim();
       const matchesRole =
@@ -214,11 +281,21 @@ export default function MembersManagementPage() {
       if (flatCmp !== 0) return flatCmp;
       return String(a.full_name || '').localeCompare(String(b.full_name || ''));
     });
-  }, [profiles, flatsByUser, search, typeFilter, roleFilter, floorFilter]);
+  }, [profiles, flatsByUser, duplicateEmailSet, search, typeFilter, statusFilter, roleFilter, floorFilter]);
 
   const committeeCount = useMemo(
     () => profiles.filter((p) => getMemberType(p) === 'Committee').length,
     [profiles]
+  );
+
+  const activeCount = useMemo(
+    () => profiles.filter((p) => p.status === 'active').length,
+    [profiles]
+  );
+
+  const dummyCount = useMemo(
+    () => profiles.filter((p) => !isUsableMemberEmail(p.email, duplicateEmailSet)).length,
+    [profiles, duplicateEmailSet]
   );
 
   const handleSavedMember = ({ member, email, password }) => {
@@ -230,6 +307,7 @@ export default function MembersManagementPage() {
           password,
         },
       }));
+      setAuthCreatedIds((prev) => ({ ...prev, [member.id]: true }));
     }
     loadData();
   };
@@ -324,14 +402,14 @@ export default function MembersManagementPage() {
     showSuccess(isMarathi ? 'मोबाईल नंबर सेव्ह झाला' : 'Mobile updated');
   };
 
-  const handleSendWhatsAppCredentials = async (member) => {
-    const targetEmail = (member.email || credsByUser[member.id]?.email || '').trim().toLowerCase();
-    if (!targetEmail) {
+  const runAuthPasswordAction = async (member, { isCreate = false }) => {
+    const targetEmail = String(member.email || '').trim().toLowerCase();
+    if (!isUsableMemberEmail(targetEmail, duplicateEmailSet)) {
       showWarning(
-        isMarathi ? 'ईमेल उपलब्ध नाही' : 'Email Missing',
+        isMarathi ? 'वैध ईमेल नाही' : 'Invalid / Duplicate Email',
         isMarathi
-          ? 'WhatsApp वर लॉगिन माहिती पाठवण्यासाठी सभासदाचा ईमेल आवश्यक आहे.'
-          : 'Member email is required to send login details via WhatsApp.'
+          ? 'Dummy किंवा duplicate ईमेलवर Login तयार करता येत नाही.'
+          : 'Login cannot be created for missing or duplicate emails.'
       );
       return;
     }
@@ -340,14 +418,20 @@ export default function MembersManagementPage() {
     const defaultSuggested = credsByUser[member.id]?.password || generateTempPassword(primaryFlatNo);
 
     const promptRes = await Swal.fire({
-      title: isMarathi ? 'तात्पुरता पासवर्ड रीसेट करा' : 'Reset Temporary Password',
+      title: isCreate
+        ? isMarathi
+          ? 'Login तयार करा (One-Time)'
+          : 'Create Login (One-Time)'
+        : isMarathi
+        ? 'तात्पुरता पासवर्ड रीसेट करा'
+        : 'Reset Temporary Password',
       input: 'text',
       inputLabel: isMarathi
-        ? `${member.full_name} (${targetEmail}) साठी Auth मध्ये सेट करून WhatsApp वर पाठवायचा पासवर्ड:`
-        : `Password to set in Auth & send via WhatsApp for ${member.full_name} (${targetEmail}):`,
+        ? `${member.full_name} (${targetEmail}) साठी Auth पासवर्ड:`
+        : `Auth password for ${member.full_name} (${targetEmail}):`,
       inputValue: defaultSuggested,
       showCancelButton: true,
-      confirmButtonText: isMarathi ? 'रीसेट व WhatsApp उघडा' : 'Reset & Open WhatsApp',
+      confirmButtonText: isMarathi ? 'सेव्ह व WhatsApp उघडा' : 'Save & Open WhatsApp',
       cancelButtonText: isMarathi ? 'रद्द करा' : 'Cancel',
       inputValidator: (value) => {
         if (!value || value.trim().length < 6) {
@@ -362,7 +446,7 @@ export default function MembersManagementPage() {
     if (!promptRes.isConfirmed || !promptRes.value) return;
     const tempPassword = promptRes.value.trim();
 
-    setResettingUserId(member.id);
+    setAuthActionUserId(member.id);
     const { data: fnData, error: fnErr } = await supabase.functions.invoke(
       'reset-member-password',
       {
@@ -370,15 +454,23 @@ export default function MembersManagementPage() {
           user_id: member.id,
           email: targetEmail,
           new_password: tempPassword,
+          create_if_missing: isCreate,
         },
       }
     );
-    setResettingUserId(null);
+    setAuthActionUserId(null);
 
     if (fnErr || fnData?.ok === false) {
+      const detail = await extractEdgeFunctionError(fnErr, fnData);
       showError(
-        isMarathi ? 'पासवर्ड रीसेट झाला नाही' : 'Password Reset Failed',
-        fnErr?.message || fnData?.error || 'Could not update auth password.'
+        isCreate
+          ? isMarathi
+            ? 'Login तयार झाला नाही'
+            : 'Create Login Failed'
+          : isMarathi
+          ? 'पासवर्ड रीसेट झाला नाही'
+          : 'Password Reset Failed',
+        detail
       );
       return;
     }
@@ -387,6 +479,7 @@ export default function MembersManagementPage() {
       ...prev,
       [member.id]: { email: targetEmail, password: tempPassword },
     }));
+    setAuthCreatedIds((prev) => ({ ...prev, [member.id]: true }));
 
     const msg = buildCredentialsWhatsAppMessage({
       fullName: member.full_name,
@@ -404,10 +497,14 @@ export default function MembersManagementPage() {
 
     window.open(url, '_blank', 'noopener,noreferrer');
     showSuccess(
-      isMarathi ? 'पासवर्ड अपडेट झाला' : 'Password Updated',
-      isMarathi
-        ? 'Auth पासवर्ड बदलला आहे; WhatsApp उघडला आहे.'
-        : 'Auth password updated; WhatsApp opened.'
+      isCreate
+        ? isMarathi
+          ? 'Login तयार झाला'
+          : 'Login Created'
+        : isMarathi
+        ? 'पासवर्ड अपडेट झाला'
+        : 'Password Updated',
+      isMarathi ? 'Auth अपडेट झाले; WhatsApp उघडला आहे.' : 'Auth updated; WhatsApp opened.'
     );
   };
 
@@ -440,9 +537,7 @@ export default function MembersManagementPage() {
     setProfiles((prev) => prev.filter((p) => p.id !== userId));
     showSuccess(
       isMarathi ? 'सॉफ्ट डिलीट पूर्ण' : 'Soft Deleted',
-      isMarathi
-        ? `${name} यांची नोंद सुरक्षितपणे काढली आहे.`
-        : `${name} has been soft-deleted.`
+      isMarathi ? `${name} यांची नोंद सुरक्षितपणे काढली आहे.` : `${name} has been soft-deleted.`
     );
   };
 
@@ -451,7 +546,7 @@ export default function MembersManagementPage() {
 
   return (
     <div className="space-y-2.5 sm:space-y-3">
-      {/* Compact Single-Line Header (Mobile & Desktop) */}
+      {/* Compact Single-Line Header */}
       <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 px-3 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between gap-2 flex-nowrap">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
@@ -463,8 +558,8 @@ export default function MembersManagementPage() {
             </h1>
             <p className="text-[10px] sm:text-xs text-slate-500 leading-tight truncate">
               {isMarathi
-                ? `एकूण: ${fmtNum(profiles.length)} • कमिटी: ${fmtNum(committeeCount)}`
-                : `Total: ${profiles.length} • Committee: ${committeeCount}`}
+                ? `एकूण: ${fmtNum(profiles.length)} • सक्रिय: ${fmtNum(activeCount)} • कमिटी: ${fmtNum(committeeCount)}`
+                : `Total: ${profiles.length} • Active: ${activeCount} • Committee: ${committeeCount}`}
             </p>
           </div>
         </div>
@@ -525,8 +620,8 @@ export default function MembersManagementPage() {
         </select>
       </div>
 
-      {/* Member Type Chips */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      {/* Member Type + Status/Email Chips */}
+      <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
         {[
           { key: 'ALL', mr: 'सर्व', en: 'All' },
           { key: 'Committee', mr: 'कमिटी', en: 'Committee' },
@@ -546,6 +641,31 @@ export default function MembersManagementPage() {
             {isMarathi ? tf.mr : tf.en}
           </button>
         ))}
+
+        <span className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:inline-block" />
+
+        {[
+          { key: 'ALL', mr: 'सर्व स्थिती', en: 'All Status' },
+          { key: 'ACTIVE', mr: `सक्रिय (${fmtNum(activeCount)})`, en: `Active (${activeCount})` },
+          { key: 'INACTIVE', mr: 'बंद', en: 'Inactive' },
+          { key: 'DUMMY', mr: `Dummy / No Email (${fmtNum(dummyCount)})`, en: `Dummy / No Email (${dummyCount})` },
+          { key: 'REAL_LOGIN', mr: 'वैध ईमेल', en: 'Valid Email' },
+        ].map((sf) => (
+          <button
+            key={sf.key}
+            type="button"
+            onClick={() => setStatusFilter(sf.key)}
+            className={`px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer ${
+              statusFilter === sf.key
+                ? sf.key === 'DUMMY'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-emerald-600 text-white'
+                : 'bg-white text-slate-600 border border-slate-200'
+            }`}
+          >
+            {isMarathi ? sf.mr : sf.en}
+          </button>
+        ))}
       </div>
 
       {/* Members Card List */}
@@ -563,8 +683,12 @@ export default function MembersManagementPage() {
             const uFlats = flatsByUser[member.id] || [];
             const isActive = member.status === 'active';
             const mType = getMemberType(member);
+            const hasUsableEmail = isUsableMemberEmail(member.email, duplicateEmailSet);
+            const hasLogin = Boolean(
+              member.auth_user_id || member.auth_created || authCreatedIds[member.id]
+            );
             const hasSavedTempPass = Boolean(credsByUser[member.id]?.password);
-            const isResetting = resettingUserId === member.id;
+            const isBusy = authActionUserId === member.id;
             const designationDisplay = formatDesignationLabel(member.designation, {
               marathi: isMarathi,
             });
@@ -596,7 +720,14 @@ export default function MembersManagementPage() {
                   </div>
 
                   {member.email && (
-                    <div className="text-[11px] text-slate-400 truncate">{member.email}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {member.email}
+                      {!hasUsableEmail && (
+                        <span className="ml-1.5 text-amber-700 font-semibold">
+                          ({isMarathi ? 'Dummy / Duplicate' : 'Dummy / Duplicate'})
+                        </span>
+                      )}
+                    </div>
                   )}
 
                   {editingMobileId === member.id ? (
@@ -687,32 +818,55 @@ export default function MembersManagementPage() {
                     </span>
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={isResetting}
-                    onClick={() => handleSendWhatsAppCredentials(member)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
-                      hasSavedTempPass
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
-                    }`}
-                    title={
-                      isMarathi
-                        ? 'Auth पासवर्ड रीसेट करून WhatsApp वर पाठवा'
-                        : 'Reset auth password & send via WhatsApp'
-                    }
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>
-                      {isResetting
-                        ? isMarathi
-                          ? 'रीसेट...'
-                          : 'Resetting...'
-                        : isMarathi
-                        ? 'WhatsApp पासवर्ड'
-                        : 'WhatsApp Pass'}
-                    </span>
-                  </button>
+                  {hasUsableEmail && !hasLogin && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => runAuthPasswordAction(member, { isCreate: true })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                      title={isMarathi ? 'Auth मध्ये Login तयार करा' : 'Create Auth Login'}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {isBusy
+                          ? isMarathi
+                            ? 'तयार...'
+                            : 'Creating...'
+                          : isMarathi
+                          ? 'Create Login'
+                          : 'Create Login'}
+                      </span>
+                    </button>
+                  )}
+
+                  {hasUsableEmail && hasLogin && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => runAuthPasswordAction(member, { isCreate: false })}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
+                        hasSavedTempPass
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                      }`}
+                      title={
+                        isMarathi
+                          ? 'Auth पासवर्ड रीसेट करून WhatsApp वर पाठवा'
+                          : 'Reset auth password & send via WhatsApp'
+                      }
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>
+                        {isBusy
+                          ? isMarathi
+                            ? 'रीसेट...'
+                            : 'Resetting...'
+                          : isMarathi
+                          ? 'WhatsApp पासवर्ड'
+                          : 'WhatsApp Pass'}
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -757,3 +911,4 @@ export default function MembersManagementPage() {
     </div>
   );
 }
+
